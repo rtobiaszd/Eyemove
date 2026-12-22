@@ -1,6 +1,5 @@
 package com.example.ui.theme
 
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
@@ -10,16 +9,40 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
+private val LightColorScheme = lightColorScheme(
+    primary = SkyPrimary,
+    onPrimary = Color.White,
+    primaryContainer = SkySoftContainer,
+    onPrimaryContainer = SkyOnContainer,
+    secondary = MintSecondary,
+    onSecondary = Color.White,
+    secondaryContainer = MintSoftContainer,
+    onSecondaryContainer = MintOnContainer,
+    tertiary = AmberTertiary,
+    onTertiary = Color.White,
+    tertiaryContainer = AmberSoftContainer,
+    onTertiaryContainer = AmberOnContainer,
+    background = PorcelainBg,
+    onBackground = InkPrimary,
+    surface = PureWhiteSurface,
+    onSurface = InkPrimary,
+    surfaceVariant = SoftMistSurface,
+    onSurfaceVariant = SlateSecondary,
+    outline = HairlineBorder,
+    error = SoftRoseError,
+    onError = Color.White
+)
+
 private val DarkColorScheme = darkColorScheme(
-    primary = CyanPulse,
+    primary = CyanPulseDark,
     onPrimary = ObsidianNavy,
-    primaryContainer = CyanMuted,
+    primaryContainer = Color(0xFF0C4A6E),
     onPrimaryContainer = TextPrimaryDark,
-    secondary = MintSignal,
+    secondary = MintSignalDark,
     onSecondary = ObsidianNavy,
-    secondaryContainer = EmeraldDeep,
+    secondaryContainer = Color(0xFF065F46),
     onSecondaryContainer = TextPrimaryDark,
-    tertiary = AmberPulse,
+    tertiary = AmberPulseDark,
     onTertiary = ObsidianNavy,
     background = ObsidianNavy,
     onBackground = TextPrimaryDark,
@@ -27,42 +50,20 @@ private val DarkColorScheme = darkColorScheme(
     onSurface = TextPrimaryDark,
     surfaceVariant = ElevatedSlate,
     onSurfaceVariant = TextSecondaryDark,
-    outline = SlateBorder,
-    error = RoseAlert,
+    outline = SlateBorderDark,
+    error = Color(0xFFFB7185),
     onError = ObsidianNavy
 )
 
-private val LightColorScheme = lightColorScheme(
-    primary = LightPrimary,
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFFE0F2FE),
-    onPrimaryContainer = Color(0xFF0C4A6E),
-    secondary = LightSecondary,
-    onSecondary = Color.White,
-    secondaryContainer = Color(0xFFD1FAE5),
-    onSecondaryContainer = Color(0xFF064E3B),
-    tertiary = Color(0xFFD97706),
-    onTertiary = Color.White,
-    background = LightBackground,
-    onBackground = TextPrimaryLight,
-    surface = LightSurface,
-    onSurface = TextPrimaryLight,
-    surfaceVariant = LightSurfaceVariant,
-    onSurfaceVariant = TextSecondaryLight,
-    outline = Color(0xFFCBD5E1),
-    error = Color(0xFFE11D48),
-    onError = Color.White
-)
-
 private val GazeScrollShapes = Shapes(
-    small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(18.dp),
-    large = RoundedCornerShape(24.dp)
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(20.dp),
+    large = RoundedCornerShape(26.dp)
 )
 
 @Composable
 fun GazeScrollTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
+    darkTheme: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme

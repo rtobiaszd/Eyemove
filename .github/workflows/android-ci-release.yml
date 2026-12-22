@@ -1,0 +1,178 @@
+name: Android CI/CD & Release
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Tag da Release (ex: v1.0.0). Deixe vazio para usar v1.0.<run_number>"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build Debug & Release APKs
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android SDK Licenses
+        run: |
+          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Ensure Gradle wrapper is executable
+        run: chmod +x gradlew
+
+      - name: Prepare Debug Keystore
+        run: |
+          if [ -f "debug.keystore.base64" ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+            echo "Decoded debug.keystore from debug.keystore.base64"
+          elif [ ! -f "debug.keystore" ]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+            echo "Generated fallback debug.keystore"
+          fi
+
+      - name: Prepare Release Signing Keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          SECRET_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          KEYSTORE_FILE="${{ github.workspace }}/my-upload-key.jks"
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$SECRET_STORE_PASSWORD" ] && [ -n "$SECRET_KEY_PASSWORD" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_FILE"
+            echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+            echo "STORE_PASSWORD=$SECRET_STORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$SECRET_KEY_PASSWORD" >> "$GITHUB_ENV"
+            echo "Configured production release keystore from GitHub Secrets."
+          else
+            CI_PASS="gazescroll-ci-upload-pass"
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE_FILE" \
+              -storepass "$CI_PASS" \
+              -alias upload \
+              -keypass "$CI_PASS" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=GazeScroll CI,O=GazeScroll,C=BR"
+            echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+            echo "STORE_PASSWORD=$CI_PASS" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$CI_PASS" >> "$GITHUB_ENV"
+            echo "::notice::GitHub Secrets ANDROID_KEYSTORE_BASE64/STORE_PASSWORD/KEY_PASSWORD não definidos; usando keystore CI temporária para assinar o APK Release."
+          fi
+
+      - name: Run Unit Tests
+        run: ./gradlew :app:testDebugUnitTest --no-daemon
+
+      - name: Build Debug & Release APKs
+        run: ./gradlew :app:assembleDebug :app:assembleRelease --no-daemon
+
+      - name: Package & Verify APKs
+        id: package_apks
+        run: |
+          mkdir -p dist
+          DEBUG_APK=$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)
+          RELEASE_APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+
+          if [ -z "$DEBUG_APK" ] || [ -z "$RELEASE_APK" ]; then
+            echo "Missing expected APK output!"
+            exit 1
+          fi
+
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            REL_TAG="${{ github.ref_name }}"
+            IS_VERSIONED="true"
+          elif [ "${{ github.event_name }}" == "workflow_dispatch" ]; then
+            INPUT_TAG="${{ github.event.inputs.release_tag }}"
+            REL_TAG="${INPUT_TAG:-v1.0.${{ github.run_number }}}"
+            IS_VERSIONED="true"
+          else
+            REL_TAG="latest"
+            IS_VERSIONED="false"
+          fi
+
+          cp "$DEBUG_APK" "dist/GazeScroll-${REL_TAG}-debug.apk"
+          cp "$RELEASE_APK" "dist/GazeScroll-${REL_TAG}-release.apk"
+
+          APKSIGNER=$(find "${ANDROID_HOME}/build-tools" -name "apksigner" 2>/dev/null | sort -V | tail -n 1)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs "dist/GazeScroll-${REL_TAG}-debug.apk"
+            "$APKSIGNER" verify --print-certs "dist/GazeScroll-${REL_TAG}-release.apk"
+          fi
+
+          echo "release_tag=${REL_TAG}" >> "$GITHUB_OUTPUT"
+          echo "is_versioned=${IS_VERSIONED}" >> "$GITHUB_OUTPUT"
+          ls -lh dist/
+
+      - name: Upload APK Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: GazeScroll-APKs-${{ steps.package_apks.outputs.release_tag }}
+          path: dist/*.apk
+          retention-days: 30
+
+      - name: Publish Versioned GitHub Release
+        if: github.event_name != 'pull_request' && steps.package_apks.outputs.is_versioned == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.package_apks.outputs.release_tag }}
+          name: GazeScroll ${{ steps.package_apks.outputs.release_tag }}
+          body: |
+            ### GazeScroll ${{ steps.package_apks.outputs.release_tag }}
+            - **GazeScroll-${{ steps.package_apks.outputs.release_tag }}-release.apk**: APK assinado para instalação direta.
+            - **GazeScroll-${{ steps.package_apks.outputs.release_tag }}-debug.apk**: APK de depuração para testes.
+          files: |
+            dist/GazeScroll-${{ steps.package_apks.outputs.release_tag }}-release.apk
+            dist/GazeScroll-${{ steps.package_apks.outputs.release_tag }}-debug.apk
+          prerelease: false
+
+      - name: Publish Rolling Latest GitHub Release
+        if: github.event_name == 'push' && steps.package_apks.outputs.is_versioned == 'false'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: GazeScroll Latest Build (main)
+          body: |
+            ### Build automático mais recente (`${{ github.sha }}`)
+            Baixe abaixo os APKs **Release** e **Debug** compilados diretamente pelo GitHub Actions.
+          files: |
+            dist/GazeScroll-latest-release.apk
+            dist/GazeScroll-latest-debug.apk
+          prerelease: true
+          make_latest: false

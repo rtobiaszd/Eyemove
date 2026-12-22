@@ -269,8 +269,8 @@ class FloatingOverlayService : LifecycleService() {
         val background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = 28 * density
-            setColor(Color.parseColor("#E60B132B"))
-            setStroke((1.5f * density).toInt(), Color.parseColor("#334155"))
+            setColor(Color.parseColor("#F5FFFFFF"))
+            setStroke((1.2f * density).toInt(), Color.parseColor("#CBD5E1"))
         }
 
         val dotDrawable = GradientDrawable().apply {
@@ -291,7 +291,7 @@ class FloatingOverlayService : LifecycleService() {
                 marginStart = gapPx
             }
             setImageResource(android.R.drawable.ic_menu_view)
-            imageTintList = ColorStateList.valueOf(Color.parseColor("#E2E8F0"))
+            imageTintList = ColorStateList.valueOf(Color.parseColor("#334155"))
             visibility = View.GONE
         }
 
@@ -303,7 +303,7 @@ class FloatingOverlayService : LifecycleService() {
                 gravity = Gravity.CENTER_VERTICAL
                 marginStart = gapPx
             }
-            setTextColor(Color.parseColor("#F8FAFC"))
+            setTextColor(Color.parseColor("#0F172A"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             typeface = Typeface.DEFAULT_BOLD
             text = getString(R.string.overlay_status_no_face)
@@ -435,13 +435,13 @@ class FloatingOverlayService : LifecycleService() {
         val label = statusLabelView ?: return
 
         val (dotHex, borderHex, textRes) = when (status) {
-            OverlayStatus.ACTIVE_FACE -> Triple("#22C55E", "#166534", R.string.overlay_status_active)
-            OverlayStatus.WAITING_SECOND_UP -> Triple("#FACC15", "#A16207", R.string.overlay_status_waiting_up)
-            OverlayStatus.WAITING_SECOND_DOWN -> Triple("#FACC15", "#A16207", R.string.overlay_status_waiting_down)
-            OverlayStatus.SCROLL_UP_TRIGGERED -> Triple("#38BDF8", "#0369A1", R.string.overlay_status_scroll_up)
-            OverlayStatus.SCROLL_DOWN_TRIGGERED -> Triple("#38BDF8", "#0369A1", R.string.overlay_status_scroll_down)
-            OverlayStatus.PAUSED -> Triple("#94A3B8", "#475569", R.string.overlay_status_paused)
-            OverlayStatus.NO_FACE -> Triple("#64748B", "#334155", R.string.overlay_status_no_face)
+            OverlayStatus.ACTIVE_FACE -> Triple("#10B981", "#6EE7B7", R.string.overlay_status_active)
+            OverlayStatus.WAITING_SECOND_UP -> Triple("#F59E0B", "#FCD34D", R.string.overlay_status_waiting_up)
+            OverlayStatus.WAITING_SECOND_DOWN -> Triple("#F59E0B", "#FCD34D", R.string.overlay_status_waiting_down)
+            OverlayStatus.SCROLL_UP_TRIGGERED -> Triple("#0284C7", "#7DD3FC", R.string.overlay_status_scroll_up)
+            OverlayStatus.SCROLL_DOWN_TRIGGERED -> Triple("#0284C7", "#7DD3FC", R.string.overlay_status_scroll_down)
+            OverlayStatus.PAUSED -> Triple("#94A3B8", "#CBD5E1", R.string.overlay_status_paused)
+            OverlayStatus.NO_FACE -> Triple("#94A3B8", "#CBD5E1", R.string.overlay_status_no_face)
         }
 
         (dot.background as? GradientDrawable)?.setColor(Color.parseColor(dotHex))
