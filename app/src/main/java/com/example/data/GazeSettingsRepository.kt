@@ -15,14 +15,12 @@ private val Context.gazeDataStore: DataStore<Preferences> by preferencesDataStor
 data class GazeSettings(
     val angleSensitivityDeg: Float = DEFAULT_ANGLE_SENSITIVITY_DEG,
     val scrollDurationMs: Long = DEFAULT_SCROLL_DURATION_MS,
-    val doubleGestureWindowMs: Long = DEFAULT_DOUBLE_GESTURE_WINDOW_MS,
     val cooldownMs: Long = DEFAULT_COOLDOWN_MS
 ) {
     companion object {
         const val DEFAULT_ANGLE_SENSITIVITY_DEG = 8.5f
         const val DEFAULT_SCROLL_DURATION_MS = 260L
-        const val DEFAULT_DOUBLE_GESTURE_WINDOW_MS = 900L
-        const val DEFAULT_COOLDOWN_MS = 1000L
+        const val DEFAULT_COOLDOWN_MS = 900L
 
         const val MIN_ANGLE_DEG = 4.0f
         const val MAX_ANGLE_DEG = 18.0f
@@ -30,8 +28,8 @@ data class GazeSettings(
         const val MIN_SCROLL_DURATION_MS = 160L
         const val MAX_SCROLL_DURATION_MS = 500L
 
-        const val MIN_WINDOW_MS = 500L
-        const val MAX_WINDOW_MS = 1500L
+        const val MIN_COOLDOWN_MS = 450L
+        const val MAX_COOLDOWN_MS = 2000L
     }
 }
 
@@ -40,7 +38,7 @@ class GazeSettingsRepository(private val context: Context) {
     private object Keys {
         val ANGLE_SENSITIVITY = floatPreferencesKey("angle_sensitivity_deg")
         val SCROLL_DURATION_MS = longPreferencesKey("scroll_duration_ms")
-        val DOUBLE_GESTURE_WINDOW_MS = longPreferencesKey("double_gesture_window_ms")
+        val COOLDOWN_MS = longPreferencesKey("gesture_cooldown_ms")
     }
 
     val settingsFlow: Flow<GazeSettings> = context.gazeDataStore.data.map { prefs ->
@@ -51,10 +49,9 @@ class GazeSettingsRepository(private val context: Context) {
             scrollDurationMs = (prefs[Keys.SCROLL_DURATION_MS]
                 ?: GazeSettings.DEFAULT_SCROLL_DURATION_MS)
                 .coerceIn(GazeSettings.MIN_SCROLL_DURATION_MS, GazeSettings.MAX_SCROLL_DURATION_MS),
-            doubleGestureWindowMs = (prefs[Keys.DOUBLE_GESTURE_WINDOW_MS]
-                ?: GazeSettings.DEFAULT_DOUBLE_GESTURE_WINDOW_MS)
-                .coerceIn(GazeSettings.MIN_WINDOW_MS, GazeSettings.MAX_WINDOW_MS),
-            cooldownMs = GazeSettings.DEFAULT_COOLDOWN_MS
+            cooldownMs = (prefs[Keys.COOLDOWN_MS]
+                ?: GazeSettings.DEFAULT_COOLDOWN_MS)
+                .coerceIn(GazeSettings.MIN_COOLDOWN_MS, GazeSettings.MAX_COOLDOWN_MS)
         )
     }
 
@@ -76,11 +73,11 @@ class GazeSettingsRepository(private val context: Context) {
         }
     }
 
-    suspend fun updateDoubleGestureWindow(windowMs: Long) {
+    suspend fun updateCooldown(cooldownMs: Long) {
         context.gazeDataStore.edit { prefs ->
-            prefs[Keys.DOUBLE_GESTURE_WINDOW_MS] = windowMs.coerceIn(
-                GazeSettings.MIN_WINDOW_MS,
-                GazeSettings.MAX_WINDOW_MS
+            prefs[Keys.COOLDOWN_MS] = cooldownMs.coerceIn(
+                GazeSettings.MIN_COOLDOWN_MS,
+                GazeSettings.MAX_COOLDOWN_MS
             )
         }
     }
@@ -89,7 +86,7 @@ class GazeSettingsRepository(private val context: Context) {
         context.gazeDataStore.edit { prefs ->
             prefs[Keys.ANGLE_SENSITIVITY] = GazeSettings.DEFAULT_ANGLE_SENSITIVITY_DEG
             prefs[Keys.SCROLL_DURATION_MS] = GazeSettings.DEFAULT_SCROLL_DURATION_MS
-            prefs[Keys.DOUBLE_GESTURE_WINDOW_MS] = GazeSettings.DEFAULT_DOUBLE_GESTURE_WINDOW_MS
+            prefs[Keys.COOLDOWN_MS] = GazeSettings.DEFAULT_COOLDOWN_MS
         }
     }
 }

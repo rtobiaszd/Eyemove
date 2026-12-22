@@ -80,9 +80,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun onDoubleWindowChanged(windowMs: Long) {
+    fun onCooldownChanged(cooldownMs: Long) {
         viewModelScope.launch {
-            settingsRepository.updateDoubleGestureWindow(windowMs)
+            settingsRepository.updateCooldown(cooldownMs)
         }
     }
 

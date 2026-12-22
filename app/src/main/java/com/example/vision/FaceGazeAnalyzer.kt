@@ -16,12 +16,9 @@ import kotlin.math.abs
 
 enum class GestureState {
     IDLE,
-    FIRST_PULSE_UP,
-    WAIT_SECOND_UP,
     TRIGGER_SCROLL_UP,
-    FIRST_PULSE_DOWN,
-    WAIT_SECOND_DOWN,
-    TRIGGER_SCROLL_DOWN
+    TRIGGER_SCROLL_DOWN,
+    COOLDOWN_RETURN
 }
 
 data class GestureEvaluation(
@@ -33,14 +30,17 @@ data class GestureEvaluation(
 )
 
 /**
- * Pure finite-state machine for double-nod / gaze-pitch gesture recognition.
+ * Finite-state machine for single-gesture vertical head/gaze scrolling:
+ * - 1 deliberate movement UP -> Scroll Up
+ * - 1 deliberate movement DOWN -> Scroll Down
  *
  * Maintains a 2000ms rolling baseline of the user's neutral posture so the detector
- * adapts seamlessly whether the user is sitting, standing, or lying down.
+ * adapts seamlessly whether sitting, standing, or lying down, and waits for cooldown +
+ * return toward neutral (or posture settling) before arming the next trigger.
  */
 class GestureStateMachine(
     private val baselineWindowMs: Long = 2000L,
-    private val triggerFeedbackDurationMs: Long = 650L
+    private val triggerFeedbackDurationMs: Long = 600L
 ) {
     private data class PitchSample(val timestampMs: Long, val pitchDeg: Float)
 
@@ -50,19 +50,18 @@ class GestureStateMachine(
         private set
 
     var angleThresholdDeg: Float = GazeSettings.DEFAULT_ANGLE_SENSITIVITY_DEG
-    var doubleGestureWindowMs: Long = GazeSettings.DEFAULT_DOUBLE_GESTURE_WINDOW_MS
     var cooldownMs: Long = GazeSettings.DEFAULT_COOLDOWN_MS
 
-    private var gestureStartMs: Long = 0L
     private var lastTriggerMs: Long = -10_000L
+    private var lastTriggeredDirection: ScrollDirection? = null
     private var lastEvaluatedPitch: Float? = null
     private var currentBaselineDeg: Float = 0f
 
     fun reset() {
         baselineSamples.clear()
         state = GestureState.IDLE
-        gestureStartMs = 0L
         lastTriggerMs = -10_000L
+        lastTriggeredDirection = null
         lastEvaluatedPitch = null
         currentBaselineDeg = 0f
     }
@@ -90,7 +89,7 @@ class GestureStateMachine(
         }
 
         val threshold = angleThresholdDeg.coerceAtLeast(3.0f)
-        val returnBand = threshold * 0.45f
+        val returnBand = threshold * 0.50f
         val delta = combinedPitchDeg - currentBaselineDeg
         val inCooldown = (timestampMs - lastTriggerMs) < cooldownMs
         val prevPitch = lastEvaluatedPitch ?: combinedPitchDeg
@@ -101,18 +100,21 @@ class GestureStateMachine(
 
         when (state) {
             GestureState.TRIGGER_SCROLL_UP, GestureState.TRIGGER_SCROLL_DOWN -> {
-                // Immediately transition back to IDLE after emitting trigger frame
-                state = GestureState.IDLE
+                state = GestureState.COOLDOWN_RETURN
             }
 
             GestureState.IDLE -> {
                 if (!inCooldown) {
                     if (delta >= threshold) {
-                        state = GestureState.FIRST_PULSE_UP
-                        gestureStartMs = timestampMs
+                        state = GestureState.TRIGGER_SCROLL_UP
+                        lastTriggerMs = timestampMs
+                        lastTriggeredDirection = ScrollDirection.UP
+                        triggered = ScrollDirection.UP
                     } else if (delta <= -threshold) {
-                        state = GestureState.FIRST_PULSE_DOWN
-                        gestureStartMs = timestampMs
+                        state = GestureState.TRIGGER_SCROLL_DOWN
+                        lastTriggerMs = timestampMs
+                        lastTriggeredDirection = ScrollDirection.DOWN
+                        triggered = ScrollDirection.DOWN
                     } else {
                         recordBaselineSample(timestampMs, combinedPitchDeg)
                     }
@@ -121,67 +123,27 @@ class GestureStateMachine(
                 }
             }
 
-            GestureState.FIRST_PULSE_UP -> {
-                if (timestampMs - gestureStartMs > doubleGestureWindowMs) {
-                    // User held the new posture instead of returning: treat as posture shift
-                    state = GestureState.IDLE
-                    if (isSteady) {
+            GestureState.COOLDOWN_RETURN -> {
+                if (!inCooldown) {
+                    if (abs(delta) <= returnBand) {
+                        state = GestureState.IDLE
                         recordBaselineSample(timestampMs, combinedPitchDeg)
-                    }
-                } else if (delta <= -threshold) {
-                    state = GestureState.IDLE
-                } else if (delta <= returnBand) {
-                    state = GestureState.WAIT_SECOND_UP
-                }
-            }
-
-            GestureState.WAIT_SECOND_UP -> {
-                if (timestampMs - gestureStartMs > doubleGestureWindowMs) {
-                    state = GestureState.IDLE
-                } else if (delta >= threshold) {
-                    state = GestureState.TRIGGER_SCROLL_UP
-                    lastTriggerMs = timestampMs
-                    triggered = ScrollDirection.UP
-                } else if (delta <= -threshold) {
-                    state = GestureState.IDLE
-                }
-            }
-
-            GestureState.FIRST_PULSE_DOWN -> {
-                if (timestampMs - gestureStartMs > doubleGestureWindowMs) {
-                    state = GestureState.IDLE
-                    if (isSteady) {
+                    } else if (isSteady) {
+                        // User held a new resting posture (e.g., leaned back / lay down):
+                        // gradually adapt baseline instead of firing repeatedly.
                         recordBaselineSample(timestampMs, combinedPitchDeg)
+                        if (abs(combinedPitchDeg - currentBaselineDeg) <= returnBand) {
+                            state = GestureState.IDLE
+                        }
                     }
-                } else if (delta >= threshold) {
-                    state = GestureState.IDLE
-                } else if (delta >= -returnBand) {
-                    state = GestureState.WAIT_SECOND_DOWN
-                }
-            }
-
-            GestureState.WAIT_SECOND_DOWN -> {
-                if (timestampMs - gestureStartMs > doubleGestureWindowMs) {
-                    state = GestureState.IDLE
-                } else if (delta <= -threshold) {
-                    state = GestureState.TRIGGER_SCROLL_DOWN
-                    lastTriggerMs = timestampMs
-                    triggered = ScrollDirection.DOWN
-                } else if (delta >= threshold) {
-                    state = GestureState.IDLE
                 }
             }
         }
 
-        // Adapt baseline slowly if user settled in a new angle while in IDLE
-        if (state == GestureState.IDLE && isSteady && abs(delta) >= threshold && !inCooldown) {
-            recordBaselineSample(timestampMs, combinedPitchDeg)
-        }
-
-        val overlayStatus = when {
-            triggered == ScrollDirection.UP -> OverlayStatus.SCROLL_UP_TRIGGERED
-            triggered == ScrollDirection.DOWN -> OverlayStatus.SCROLL_DOWN_TRIGGERED
-            else -> statusForState(timestampMs)
+        val overlayStatus = when (triggered) {
+            ScrollDirection.UP -> OverlayStatus.SCROLL_UP_TRIGGERED
+            ScrollDirection.DOWN -> OverlayStatus.SCROLL_DOWN_TRIGGERED
+            null -> statusForState(timestampMs)
         }
 
         return GestureEvaluation(
@@ -196,22 +158,13 @@ class GestureStateMachine(
     private fun statusForState(timestampMs: Long): OverlayStatus {
         val recentlyTriggered = (timestampMs - lastTriggerMs) < triggerFeedbackDurationMs
         if (recentlyTriggered) {
-            return when (state) {
-                GestureState.TRIGGER_SCROLL_UP -> OverlayStatus.SCROLL_UP_TRIGGERED
-                GestureState.TRIGGER_SCROLL_DOWN -> OverlayStatus.SCROLL_DOWN_TRIGGERED
-                else -> GazeEngineBus.telemetry.value.lastDirection?.let {
-                    if (it == ScrollDirection.UP) OverlayStatus.SCROLL_UP_TRIGGERED
-                    else OverlayStatus.SCROLL_DOWN_TRIGGERED
-                } ?: OverlayStatus.ACTIVE_FACE
+            return when (lastTriggeredDirection) {
+                ScrollDirection.UP -> OverlayStatus.SCROLL_UP_TRIGGERED
+                ScrollDirection.DOWN -> OverlayStatus.SCROLL_DOWN_TRIGGERED
+                null -> OverlayStatus.ACTIVE_FACE
             }
         }
-        return when (state) {
-            GestureState.WAIT_SECOND_UP -> OverlayStatus.WAITING_SECOND_UP
-            GestureState.WAIT_SECOND_DOWN -> OverlayStatus.WAITING_SECOND_DOWN
-            GestureState.TRIGGER_SCROLL_UP -> OverlayStatus.SCROLL_UP_TRIGGERED
-            GestureState.TRIGGER_SCROLL_DOWN -> OverlayStatus.SCROLL_DOWN_TRIGGERED
-            else -> OverlayStatus.ACTIVE_FACE
-        }
+        return OverlayStatus.ACTIVE_FACE
     }
 
     private fun recordBaselineSample(timestampMs: Long, pitchDeg: Float) {
@@ -248,7 +201,6 @@ class FaceGazeAnalyzer(
 
     fun updateSettings(settings: GazeSettings) {
         stateMachine.angleThresholdDeg = settings.angleSensitivityDeg
-        stateMachine.doubleGestureWindowMs = settings.doubleGestureWindowMs
         stateMachine.cooldownMs = settings.cooldownMs
     }
 
@@ -359,8 +311,6 @@ class FaceGazeAnalyzer(
 
         val gazeBoost = if (leftEye != null && rightEye != null && noseBase != null) {
             val eyeMidY = (leftEye.y + rightEye.y) * 0.5f
-            // Neutral eye-to-nose vertical fraction is ~0.22 of bounding box height.
-            // Looking up shrinks eye-to-nose projected Y ratio; looking down increases it.
             val ratio = (noseBase.y - eyeMidY) / faceHeight
             ((0.22f - ratio) * 18f).coerceIn(-4.5f, 4.5f)
         } else {

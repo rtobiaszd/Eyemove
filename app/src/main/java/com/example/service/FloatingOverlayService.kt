@@ -436,8 +436,6 @@ class FloatingOverlayService : LifecycleService() {
 
         val (dotHex, borderHex, textRes) = when (status) {
             OverlayStatus.ACTIVE_FACE -> Triple("#10B981", "#6EE7B7", R.string.overlay_status_active)
-            OverlayStatus.WAITING_SECOND_UP -> Triple("#F59E0B", "#FCD34D", R.string.overlay_status_waiting_up)
-            OverlayStatus.WAITING_SECOND_DOWN -> Triple("#F59E0B", "#FCD34D", R.string.overlay_status_waiting_down)
             OverlayStatus.SCROLL_UP_TRIGGERED -> Triple("#0284C7", "#7DD3FC", R.string.overlay_status_scroll_up)
             OverlayStatus.SCROLL_DOWN_TRIGGERED -> Triple("#0284C7", "#7DD3FC", R.string.overlay_status_scroll_down)
             OverlayStatus.PAUSED -> Triple("#94A3B8", "#CBD5E1", R.string.overlay_status_paused)

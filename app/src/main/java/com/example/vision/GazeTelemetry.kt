@@ -13,8 +13,6 @@ enum class ScrollDirection {
 enum class OverlayStatus {
     NO_FACE,
     ACTIVE_FACE,
-    WAITING_SECOND_UP,
-    WAITING_SECOND_DOWN,
     SCROLL_UP_TRIGGERED,
     SCROLL_DOWN_TRIGGERED,
     PAUSED
