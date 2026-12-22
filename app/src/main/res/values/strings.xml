@@ -1,0 +1,46 @@
+<resources>
+    <string name="app_name">GazeScroll</string>
+    <string name="app_tagline">Rolagem por gestos duplos de cabeça e olhar</string>
+    <string name="offline_badge">100% Offline • IA Local</string>
+
+    <string name="accessibility_service_description">Executa rolagem automática suave (para cima e para baixo) na tela ao detectar gestos duplos de cabeça e olhar via câmera frontal.</string>
+
+    <string name="notification_channel_name">Controle em Segundo Plano</string>
+    <string name="notification_channel_desc">Mantém o rastreamento local da câmera frontal ativo sobre outros aplicativos.</string>
+    <string name="notification_title_active">GazeScroll ativo</string>
+    <string name="notification_title_paused">GazeScroll pausado</string>
+    <string name="notification_text_active">Rosto monitorado localmente. Toque na bolinha para pausar.</string>
+    <string name="notification_text_paused">Rastreamento pausado. Toque na bolinha para retomar.</string>
+    <string name="action_pause">Pausar</string>
+    <string name="action_resume">Retomar</string>
+    <string name="action_stop">Encerrar</string>
+
+    <string name="overlay_status_active">Ativo</string>
+    <string name="overlay_status_no_face">Sem rosto</string>
+    <string name="overlay_status_waiting_up">2º↑</string>
+    <string name="overlay_status_waiting_down">2º↓</string>
+    <string name="overlay_status_scroll_up">Scroll ↑</string>
+    <string name="overlay_status_scroll_down">Scroll ↓</string>
+    <string name="overlay_status_paused">Pausado</string>
+    <string name="overlay_content_desc">Botão flutuante do GazeScroll. Toque para pausar ou retomar, arraste para mover.</string>
+
+    <string name="step_camera_title">1. Permissão de Câmera</string>
+    <string name="step_camera_desc">Necessária para analisar o ângulo vertical da cabeça localmente a 320×240.</string>
+    <string name="step_overlay_title">2. Sobrepor a outros apps</string>
+    <string name="step_overlay_desc">Exibe a bolinha de status flutuante sobre Reels, TikTok, Shorts e navegadores.</string>
+    <string name="step_accessibility_title">3. Serviço de Acessibilidade</string>
+    <string name="step_accessibility_desc">Autoriza o gesto de deslize suave (Scroll Up / Scroll Down) em qualquer tela.</string>
+
+    <string name="btn_grant">Conceder</string>
+    <string name="btn_open_settings">Abrir Ajustes</string>
+    <string name="btn_granted">Ativo</string>
+    <string name="btn_start_background">Iniciar em Background</string>
+    <string name="btn_stop_background">Encerrar Background</string>
+    <string name="btn_reset_defaults">Restaurar padrões</string>
+
+    <string name="slider_angle_title">Sensibilidade do ângulo</string>
+    <string name="slider_scroll_speed_title">Velocidade do Scroll</string>
+    <string name="slider_window_title">Tempo máximo entre os 2 movimentos</string>
+
+    <string name="permissions_required_hint">Conclua os 3 passos acima para iniciar em background.</string>
+</resources>
