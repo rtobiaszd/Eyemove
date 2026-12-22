@@ -58,6 +58,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -157,6 +158,8 @@ fun GazeScrollApp(
         onAngleChanged = viewModel::onAngleSensitivityChanged,
         onScrollDurationChanged = viewModel::onScrollDurationChanged,
         onCooldownChanged = viewModel::onCooldownChanged,
+        onWinkActionsChanged = viewModel::onWinkActionsEnabledChanged,
+        onSwapEyesChanged = viewModel::onSwapEyesChanged,
         onResetDefaults = viewModel::resetDefaults,
         onTogglePause = {
             val toggleIntent = Intent(context, FloatingOverlayService::class.java).apply {
@@ -185,6 +188,8 @@ fun GazeScrollScreen(
     onAngleChanged: (Float) -> Unit,
     onScrollDurationChanged: (Long) -> Unit,
     onCooldownChanged: (Long) -> Unit,
+    onWinkActionsChanged: (Boolean) -> Unit,
+    onSwapEyesChanged: (Boolean) -> Unit,
     onResetDefaults: () -> Unit,
     onTogglePause: () -> Unit,
     onStartBackground: () -> Unit,
@@ -233,6 +238,8 @@ fun GazeScrollScreen(
                     onAngleChanged = onAngleChanged,
                     onScrollDurationChanged = onScrollDurationChanged,
                     onCooldownChanged = onCooldownChanged,
+                    onWinkActionsChanged = onWinkActionsChanged,
+                    onSwapEyesChanged = onSwapEyesChanged,
                     onResetDefaults = onResetDefaults
                 )
 
@@ -288,6 +295,8 @@ private fun HorizonCard(uiState: GazeMainUiState) {
         targetValue = when {
             !telemetry.isServiceRunning -> MaterialTheme.colorScheme.primary
             telemetry.overlayStatus == OverlayStatus.ACTIVE_FACE -> MaterialTheme.colorScheme.secondary
+            telemetry.overlayStatus == OverlayStatus.RIGHT_WINK_TRIGGERED -> MaterialTheme.colorScheme.tertiary
+            telemetry.overlayStatus == OverlayStatus.LEFT_WINK_TRIGGERED -> MaterialTheme.colorScheme.primary
             telemetry.overlayStatus == OverlayStatus.SCROLL_UP_TRIGGERED ||
                 telemetry.overlayStatus == OverlayStatus.SCROLL_DOWN_TRIGGERED -> MaterialTheme.colorScheme.primary
             else -> MaterialTheme.colorScheme.onSurfaceVariant
@@ -301,6 +310,8 @@ private fun HorizonCard(uiState: GazeMainUiState) {
         telemetry.overlayStatus == OverlayStatus.ACTIVE_FACE -> "Monitorando rosto"
         telemetry.overlayStatus == OverlayStatus.SCROLL_UP_TRIGGERED -> "Rolou para cima ↑"
         telemetry.overlayStatus == OverlayStatus.SCROLL_DOWN_TRIGGERED -> "Rolou para baixo ↓"
+        telemetry.overlayStatus == OverlayStatus.RIGHT_WINK_TRIGGERED -> "Piscada direita • Curtir / Fechar"
+        telemetry.overlayStatus == OverlayStatus.LEFT_WINK_TRIGGERED -> "Piscada esquerda • Enviar / Fechar"
         telemetry.overlayStatus == OverlayStatus.PAUSED -> "Pausado"
         else -> "Posicione o rosto na câmera…"
     }
@@ -587,6 +598,8 @@ private fun CalibrationCard(
     onAngleChanged: (Float) -> Unit,
     onScrollDurationChanged: (Long) -> Unit,
     onCooldownChanged: (Long) -> Unit,
+    onWinkActionsChanged: (Boolean) -> Unit,
+    onSwapEyesChanged: (Boolean) -> Unit,
     onResetDefaults: () -> Unit
 ) {
     Surface(
@@ -616,6 +629,53 @@ private fun CalibrationCard(
                     Text(stringResource(R.string.btn_reset_defaults))
                 }
             }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(
+                        text = stringResource(R.string.toggle_wink_title),
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = stringResource(R.string.toggle_wink_desc),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = settings.winkActionsEnabled,
+                    onCheckedChange = onWinkActionsChanged,
+                    modifier = Modifier.testTag("switch_wink_actions")
+                )
+            }
+
+            if (settings.winkActionsEnabled) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.toggle_swap_eyes_title),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f).padding(end = 12.dp)
+                    )
+                    Switch(
+                        checked = settings.swapEyes,
+                        onCheckedChange = onSwapEyesChanged,
+                        modifier = Modifier.testTag("switch_swap_eyes")
+                    )
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
 
             MinimalSlider(
                 label = stringResource(R.string.slider_angle_title),

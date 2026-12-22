@@ -86,6 +86,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun onWinkActionsEnabledChanged(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.updateWinkActionsEnabled(enabled)
+        }
+    }
+
+    fun onSwapEyesChanged(swapped: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.updateSwapEyes(swapped)
+        }
+    }
+
     fun resetDefaults() {
         viewModelScope.launch {
             settingsRepository.resetDefaults()

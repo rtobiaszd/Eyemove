@@ -1,15 +1,15 @@
 <resources>
     <string name="app_name">GazeScroll</string>
-    <string name="app_tagline">1 gesto ↑ sobe • 1 gesto ↓ desce • 100% offline</string>
-    <string name="offline_badge">IA Local</string>
+    <string name="app_tagline">Cabeça rola • 😉 Dir curte/fecha • 😉 Esq envia/fecha</string>
+    <string name="offline_badge">100% Offline</string>
 
-    <string name="accessibility_service_description">Executa rolagem automática suave (para cima e para baixo) na tela ao detectar movimentos simples da cabeça e olhar via câmera frontal.</string>
+    <string name="accessibility_service_description">Executa rolagem automática suave (para cima e para baixo) e cliques por piscada (Curtir, Enviar para, Pular/Fechar anúncios) em aplicativos de vídeo e redes sociais.</string>
 
     <string name="notification_channel_name">Controle em Segundo Plano</string>
     <string name="notification_channel_desc">Mantém o rastreamento local da câmera frontal ativo sobre outros aplicativos.</string>
     <string name="notification_title_active">GazeScroll ativo</string>
     <string name="notification_title_paused">GazeScroll pausado</string>
-    <string name="notification_text_active">1 movimento para cima ou para baixo rola a tela. Toque na bolinha para pausar.</string>
+    <string name="notification_text_active">Cabeça rola e piscadas clicam. Toque na bolinha para pausar.</string>
     <string name="notification_text_paused">Rastreamento pausado. Toque na bolinha para retomar.</string>
     <string name="action_pause">Pausar</string>
     <string name="action_resume">Retomar</string>
@@ -19,15 +19,17 @@
     <string name="overlay_status_no_face">Sem rosto</string>
     <string name="overlay_status_scroll_up">↑ Subiu</string>
     <string name="overlay_status_scroll_down">↓ Desceu</string>
+    <string name="overlay_status_wink_right">😉 Curtir/Fechar</string>
+    <string name="overlay_status_wink_left">😉 Enviar/Fechar</string>
     <string name="overlay_status_paused">Pausado</string>
     <string name="overlay_content_desc">Botão flutuante do GazeScroll. Toque para pausar ou retomar, arraste para mover.</string>
 
     <string name="step_camera_title">1. Câmera</string>
-    <string name="step_camera_desc">Detecta o movimento vertical do rosto localmente.</string>
+    <string name="step_camera_desc">Detecta inclinação vertical e piscadas esquerda/direita localmente.</string>
     <string name="step_overlay_title">2. Sobreposição</string>
     <string name="step_overlay_desc">Mantém o indicador flutuante sobre outros apps.</string>
     <string name="step_accessibility_title">3. Acessibilidade</string>
-    <string name="step_accessibility_desc">Executa o deslize suave na tela.</string>
+    <string name="step_accessibility_desc">Executa rolagem e cliques em Curtir, Enviar e Pular/Fechar anúncios.</string>
 
     <string name="btn_grant">Permitir</string>
     <string name="btn_open_settings">Ajustes</string>
@@ -39,6 +41,9 @@
     <string name="slider_angle_title">Sensibilidade</string>
     <string name="slider_scroll_speed_title">Velocidade do scroll</string>
     <string name="slider_cooldown_title">Intervalo entre gestos</string>
+    <string name="toggle_wink_title">Cliques por piscada</string>
+    <string name="toggle_wink_desc">Dir: Curtir ou Fechar/Pular • Esq: Enviar ou Fechar/Pular</string>
+    <string name="toggle_swap_eyes_title">Inverter olho esquerdo/direito</string>
 
     <string name="permissions_required_hint">Libere as 3 permissões acima para iniciar.</string>
 </resources>

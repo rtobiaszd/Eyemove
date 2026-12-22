@@ -10,11 +10,18 @@ enum class ScrollDirection {
     DOWN
 }
 
+enum class WinkAction {
+    RIGHT_LIKE_OR_CLOSE,
+    LEFT_SHARE_OR_CLOSE
+}
+
 enum class OverlayStatus {
     NO_FACE,
     ACTIVE_FACE,
     SCROLL_UP_TRIGGERED,
     SCROLL_DOWN_TRIGGERED,
+    RIGHT_WINK_TRIGGERED,
+    LEFT_WINK_TRIGGERED,
     PAUSED
 }
 
@@ -28,7 +35,9 @@ data class GazeTelemetry(
     val deltaPitchDeg: Float = 0f,
     val eyeOpenScore: Float = 1f,
     val scrollCount: Int = 0,
-    val lastDirection: ScrollDirection? = null
+    val actionCount: Int = 0,
+    val lastDirection: ScrollDirection? = null,
+    val lastWinkAction: WinkAction? = null
 )
 
 object GazeEngineBus {
@@ -108,6 +117,20 @@ object GazeEngineBus {
                 },
                 scrollCount = current.scrollCount + 1,
                 lastDirection = direction
+            )
+        }
+    }
+
+    fun recordWinkTriggered(action: WinkAction) {
+        _telemetry.update { current ->
+            current.copy(
+                overlayStatus = if (action == WinkAction.RIGHT_LIKE_OR_CLOSE) {
+                    OverlayStatus.RIGHT_WINK_TRIGGERED
+                } else {
+                    OverlayStatus.LEFT_WINK_TRIGGERED
+                },
+                actionCount = current.actionCount + 1,
+                lastWinkAction = action
             )
         }
     }

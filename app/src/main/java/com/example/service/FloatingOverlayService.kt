@@ -75,12 +75,17 @@ class FloatingOverlayService : LifecycleService() {
         settingsRepository = GazeSettingsRepository(applicationContext)
         cameraExecutor = Executors.newSingleThreadExecutor()
 
-        faceGazeAnalyzer = FaceGazeAnalyzer { direction ->
-            AutoScrollAccessibilityService.dispatchScroll(
-                direction = direction,
-                durationMs = currentSettings.scrollDurationMs
-            )
-        }
+        faceGazeAnalyzer = FaceGazeAnalyzer(
+            onScrollGestureDetected = { direction ->
+                AutoScrollAccessibilityService.dispatchScroll(
+                    direction = direction,
+                    durationMs = currentSettings.scrollDurationMs
+                )
+            },
+            onWinkDetected = { winkAction ->
+                AutoScrollAccessibilityService.dispatchWinkAction(winkAction)
+            }
+        )
 
         createNotificationChannel()
         startForegroundCompat()
@@ -438,6 +443,8 @@ class FloatingOverlayService : LifecycleService() {
             OverlayStatus.ACTIVE_FACE -> Triple("#10B981", "#6EE7B7", R.string.overlay_status_active)
             OverlayStatus.SCROLL_UP_TRIGGERED -> Triple("#0284C7", "#7DD3FC", R.string.overlay_status_scroll_up)
             OverlayStatus.SCROLL_DOWN_TRIGGERED -> Triple("#0284C7", "#7DD3FC", R.string.overlay_status_scroll_down)
+            OverlayStatus.RIGHT_WINK_TRIGGERED -> Triple("#EC4899", "#F9A8D4", R.string.overlay_status_wink_right)
+            OverlayStatus.LEFT_WINK_TRIGGERED -> Triple("#6366F1", "#A5B4FC", R.string.overlay_status_wink_left)
             OverlayStatus.PAUSED -> Triple("#94A3B8", "#CBD5E1", R.string.overlay_status_paused)
             OverlayStatus.NO_FACE -> Triple("#94A3B8", "#CBD5E1", R.string.overlay_status_no_face)
         }

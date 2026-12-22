@@ -30,13 +30,99 @@ data class GestureEvaluation(
 )
 
 /**
+ * Pure detector for unilateral eye winks (distinguishing intentional single-eye winks
+ * from natural two-eye blinks).
+ */
+class WinkDetector(
+    private val closedThreshold: Float = 0.30f,
+    private val openThreshold: Float = 0.58f,
+    private val reopenThreshold: Float = 0.52f,
+    private val minHoldMs: Long = 130L,
+    private val cooldownMs: Long = 1200L
+) {
+    private var rightWinkStartMs: Long? = null
+    private var leftWinkStartMs: Long? = null
+    private var awaitingRightReopen = false
+    private var awaitingLeftReopen = false
+    private var lastTriggerMs: Long = -10_000L
+
+    var enabled: Boolean = true
+    var swapEyes: Boolean = false
+
+    fun reset() {
+        rightWinkStartMs = null
+        leftWinkStartMs = null
+        awaitingRightReopen = false
+        awaitingLeftReopen = false
+        lastTriggerMs = -10_000L
+    }
+
+    fun evaluate(
+        timestampMs: Long,
+        leftEyeOpenProb: Float?,
+        rightEyeOpenProb: Float?
+    ): WinkAction? {
+        if (!enabled || leftEyeOpenProb == null || rightEyeOpenProb == null) {
+            return null
+        }
+
+        val effectiveLeft = if (swapEyes) rightEyeOpenProb else leftEyeOpenProb
+        val effectiveRight = if (swapEyes) leftEyeOpenProb else rightEyeOpenProb
+
+        if (effectiveRight >= reopenThreshold) {
+            awaitingRightReopen = false
+        }
+        if (effectiveLeft >= reopenThreshold) {
+            awaitingLeftReopen = false
+        }
+
+        // Reject simultaneous blink (both eyes closed)
+        if (effectiveLeft < 0.38f && effectiveRight < 0.38f) {
+            rightWinkStartMs = null
+            leftWinkStartMs = null
+            return null
+        }
+
+        val inCooldown = (timestampMs - lastTriggerMs) < cooldownMs
+
+        // Right eye closed, left eye clearly open
+        val isRightWink = effectiveRight <= closedThreshold && effectiveLeft >= openThreshold
+        if (isRightWink && !awaitingRightReopen && !inCooldown) {
+            val start = rightWinkStartMs ?: timestampMs.also { rightWinkStartMs = it }
+            if (timestampMs - start >= minHoldMs) {
+                rightWinkStartMs = null
+                leftWinkStartMs = null
+                awaitingRightReopen = true
+                lastTriggerMs = timestampMs
+                return WinkAction.RIGHT_LIKE_OR_CLOSE
+            }
+        } else if (!isRightWink) {
+            rightWinkStartMs = null
+        }
+
+        // Left eye closed, right eye clearly open
+        val isLeftWink = effectiveLeft <= closedThreshold && effectiveRight >= openThreshold
+        if (isLeftWink && !awaitingLeftReopen && !inCooldown) {
+            val start = leftWinkStartMs ?: timestampMs.also { leftWinkStartMs = it }
+            if (timestampMs - start >= minHoldMs) {
+                leftWinkStartMs = null
+                rightWinkStartMs = null
+                awaitingLeftReopen = true
+                lastTriggerMs = timestampMs
+                return WinkAction.LEFT_SHARE_OR_CLOSE
+            }
+        } else if (!isLeftWink) {
+            leftWinkStartMs = null
+        }
+
+        return null
+    }
+}
+
+/**
  * Finite-state machine for single-gesture vertical head/gaze scrolling:
  * - 1 deliberate movement UP -> Scroll Up
  * - 1 deliberate movement DOWN -> Scroll Down
- *
- * Maintains a 2000ms rolling baseline of the user's neutral posture so the detector
- * adapts seamlessly whether sitting, standing, or lying down, and waits for cooldown +
- * return toward neutral (or posture settling) before arming the next trigger.
  */
 class GestureStateMachine(
     private val baselineWindowMs: Long = 2000L,
@@ -71,7 +157,7 @@ class GestureStateMachine(
         combinedPitchDeg: Float,
         eyesOpenAvg: Float
     ): GestureEvaluation {
-        // Ignore frames where both eyes are tightly shut (blink) so blinks don't skew pitch/baseline
+        // Ignore frames where both eyes are tightly shut (natural blink)
         if (eyesOpenAvg in 0f..0.15f) {
             return GestureEvaluation(
                 state = state,
@@ -129,8 +215,6 @@ class GestureStateMachine(
                         state = GestureState.IDLE
                         recordBaselineSample(timestampMs, combinedPitchDeg)
                     } else if (isSteady) {
-                        // User held a new resting posture (e.g., leaned back / lay down):
-                        // gradually adapt baseline instead of firing repeatedly.
                         recordBaselineSample(timestampMs, combinedPitchDeg)
                         if (abs(combinedPitchDeg - currentBaselineDeg) <= returnBand) {
                             state = GestureState.IDLE
@@ -185,10 +269,18 @@ class GestureStateMachine(
 }
 
 class FaceGazeAnalyzer(
-    private val onScrollGestureDetected: (ScrollDirection) -> Unit
+    private val onScrollGestureDetected: (ScrollDirection) -> Unit,
+    private val onWinkDetected: (WinkAction) -> Unit
 ) : ImageAnalysis.Analyzer {
 
     private val stateMachine = GestureStateMachine()
+    private val winkDetector = WinkDetector()
+
+    @Volatile
+    private var lastWinkFeedbackMs: Long = -10_000L
+
+    @Volatile
+    private var lastWinkFeedbackAction: WinkAction? = null
 
     @Volatile
     var isPaused: Boolean = false
@@ -196,12 +288,15 @@ class FaceGazeAnalyzer(
             field = value
             if (value) {
                 stateMachine.reset()
+                winkDetector.reset()
             }
         }
 
     fun updateSettings(settings: GazeSettings) {
         stateMachine.angleThresholdDeg = settings.angleSensitivityDeg
         stateMachine.cooldownMs = settings.cooldownMs
+        winkDetector.enabled = settings.winkActionsEnabled
+        winkDetector.swapEyes = settings.swapEyes
     }
 
     private val detectorOptions = FaceDetectorOptions.Builder()
@@ -260,14 +355,37 @@ class FaceGazeAnalyzer(
                 val eyeOpenScore = computeEyeOpenScore(primaryFace)
                 val combinedPitch = computeCombinedPitchAndGaze(primaryFace)
 
+                val winkAction = winkDetector.evaluate(
+                    timestampMs = nowMs,
+                    leftEyeOpenProb = primaryFace.leftEyeOpenProbability,
+                    rightEyeOpenProb = primaryFace.rightEyeOpenProbability
+                )
+
                 val evaluation = stateMachine.evaluate(
                     timestampMs = nowMs,
                     combinedPitchDeg = combinedPitch,
                     eyesOpenAvg = eyeOpenScore
                 )
 
+                if (winkAction != null) {
+                    lastWinkFeedbackMs = nowMs
+                    lastWinkFeedbackAction = winkAction
+                    GazeEngineBus.recordWinkTriggered(winkAction)
+                    onWinkDetected(winkAction)
+                }
+
+                val effectiveStatus = if ((nowMs - lastWinkFeedbackMs) < 750L) {
+                    when (lastWinkFeedbackAction) {
+                        WinkAction.RIGHT_LIKE_OR_CLOSE -> OverlayStatus.RIGHT_WINK_TRIGGERED
+                        WinkAction.LEFT_SHARE_OR_CLOSE -> OverlayStatus.LEFT_WINK_TRIGGERED
+                        null -> evaluation.overlayStatus
+                    }
+                } else {
+                    evaluation.overlayStatus
+                }
+
                 GazeEngineBus.updateFrameTelemetry(
-                    status = evaluation.overlayStatus,
+                    status = effectiveStatus,
                     currentPitchDeg = combinedPitch,
                     baselinePitchDeg = evaluation.baselinePitchDeg,
                     deltaPitchDeg = evaluation.deltaPitchDeg,
@@ -298,10 +416,6 @@ class FaceGazeAnalyzer(
         }
     }
 
-    /**
-     * Combines vertical head pitch (headEulerAngleX) with normalized eye-to-nose vertical
-     * landmark geometry so subtle upward/downward gaze tilts reinforce the primary head pitch.
-     */
     private fun computeCombinedPitchAndGaze(face: Face): Float {
         val headPitch = face.headEulerAngleX
         val leftEye = face.getLandmark(FaceLandmark.LEFT_EYE)?.position
