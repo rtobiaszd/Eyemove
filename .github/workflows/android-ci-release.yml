@@ -36,12 +36,15 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Accept Android SDK Licenses
         run: |
-          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
+          SDKMANAGER=$(find "${SDK_ROOT}/cmdline-tools" -name "sdkmanager" 2>/dev/null | sort -V | tail -n 1)
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          fi
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -51,10 +54,11 @@ jobs:
 
       - name: Prepare Debug Keystore
         run: |
-          if [ -f "debug.keystore.base64" ]; then
-            base64 -d debug.keystore.base64 > debug.keystore
+          rm -f debug.keystore
+          if [ -f "debug.keystore.base64" ] && tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore 2>/dev/null && [ -s debug.keystore ]; then
             echo "Decoded debug.keystore from debug.keystore.base64"
-          elif [ ! -f "debug.keystore" ]; then
+          else
+            rm -f debug.keystore
             keytool -genkeypair -v \
               -keystore debug.keystore \
               -storepass android \
@@ -74,8 +78,9 @@ jobs:
           SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           KEYSTORE_FILE="${{ github.workspace }}/my-upload-key.jks"
+          rm -f "$KEYSTORE_FILE"
           if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$SECRET_STORE_PASSWORD" ] && [ -n "$SECRET_KEY_PASSWORD" ]; then
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_FILE"
+            echo "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > "$KEYSTORE_FILE"
             echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
             echo "STORE_PASSWORD=$SECRET_STORE_PASSWORD" >> "$GITHUB_ENV"
             echo "KEY_PASSWORD=$SECRET_KEY_PASSWORD" >> "$GITHUB_ENV"
@@ -160,6 +165,7 @@ jobs:
           files: |
             dist/GazeScroll-${{ steps.package_apks.outputs.release_tag }}-release.apk
             dist/GazeScroll-${{ steps.package_apks.outputs.release_tag }}-debug.apk
+          overwrite_files: true
           prerelease: false
 
       - name: Publish Rolling Latest GitHub Release
@@ -174,5 +180,5 @@ jobs:
           files: |
             dist/GazeScroll-latest-release.apk
             dist/GazeScroll-latest-debug.apk
+          overwrite_files: true
           prerelease: true
-          make_latest: false
