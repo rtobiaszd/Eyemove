@@ -13,6 +13,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.GazeSettings
 import com.example.data.GazeSettingsRepository
 import com.example.service.AutoScrollAccessibilityService
+import com.example.vision.AdaptiveProfile
 import com.example.vision.GazeEngineBus
 import com.example.vision.GazeTelemetry
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -37,7 +38,8 @@ data class PermissionChecklistState(
 data class GazeMainUiState(
     val permissions: PermissionChecklistState = PermissionChecklistState(),
     val settings: GazeSettings = GazeSettings(),
-    val telemetry: GazeTelemetry = GazeTelemetry()
+    val telemetry: GazeTelemetry = GazeTelemetry(),
+    val adaptiveProfile: AdaptiveProfile = AdaptiveProfile()
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -48,15 +50,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<GazeMainUiState> = combine(
         permissionsFlow,
         settingsRepository.settingsFlow,
-        GazeEngineBus.telemetry
-    ) { permissions, settings, telemetry ->
+        GazeEngineBus.telemetry,
+        settingsRepository.adaptiveProfileFlow
+    ) { permissions, settings, telemetry, savedProfile ->
         val effectivePermissions = permissions.copy(
             hasAccessibility = permissions.hasAccessibility || telemetry.isAccessibilityConnected
         )
+        val activeProfile = if (telemetry.isServiceRunning &&
+            telemetry.adaptiveProfile.totalSamples >= savedProfile.totalSamples
+        ) {
+            telemetry.adaptiveProfile
+        } else {
+            savedProfile
+        }
         GazeMainUiState(
             permissions = effectivePermissions,
             settings = settings,
-            telemetry = telemetry
+            telemetry = telemetry,
+            adaptiveProfile = activeProfile
         )
     }.stateIn(
         scope = viewModelScope,
@@ -98,14 +109,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun onAdaptiveLearningChanged(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.updateAdaptiveLearningEnabled(enabled)
+        }
+    }
+
+    fun resetAdaptiveProfile() {
+        viewModelScope.launch {
+            settingsRepository.resetAdaptiveProfile()
+            GazeEngineBus.updateAdaptiveProfile(AdaptiveProfile())
+        }
+    }
+
     fun resetDefaults() {
         viewModelScope.launch {
             settingsRepository.resetDefaults()
         }
-    }
-
-    fun togglePaused() {
-        GazeEngineBus.togglePaused()
     }
 
     private fun readPermissions(context: Context): PermissionChecklistState {

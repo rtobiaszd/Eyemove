@@ -29,15 +29,18 @@ data class GestureEvaluation(
     val deltaPitchDeg: Float
 )
 
+data class WinkDetectionResult(
+    val action: WinkAction,
+    val closedEyeProb: Float,
+    val holdDurationMs: Long
+)
+
 /**
  * Pure detector for unilateral eye winks (distinguishing intentional single-eye winks
- * from natural two-eye blinks).
+ * from natural two-eye blinks) with adaptive per-eye thresholds.
  */
 class WinkDetector(
-    private val closedThreshold: Float = 0.30f,
-    private val openThreshold: Float = 0.58f,
-    private val reopenThreshold: Float = 0.52f,
-    private val minHoldMs: Long = 130L,
+    private val reopenThreshold: Float = 0.50f,
     private val cooldownMs: Long = 1200L
 ) {
     private var rightWinkStartMs: Long? = null
@@ -48,6 +51,10 @@ class WinkDetector(
 
     var enabled: Boolean = true
     var swapEyes: Boolean = false
+    var closedThreshold: Float = 0.30f
+    var leftOpenThreshold: Float = 0.58f
+    var rightOpenThreshold: Float = 0.58f
+    var minHoldMs: Long = 130L
 
     fun reset() {
         rightWinkStartMs = null
@@ -61,13 +68,21 @@ class WinkDetector(
         timestampMs: Long,
         leftEyeOpenProb: Float?,
         rightEyeOpenProb: Float?
-    ): WinkAction? {
+    ): WinkAction? = evaluateDetailed(timestampMs, leftEyeOpenProb, rightEyeOpenProb)?.action
+
+    fun evaluateDetailed(
+        timestampMs: Long,
+        leftEyeOpenProb: Float?,
+        rightEyeOpenProb: Float?
+    ): WinkDetectionResult? {
         if (!enabled || leftEyeOpenProb == null || rightEyeOpenProb == null) {
             return null
         }
 
         val effectiveLeft = if (swapEyes) rightEyeOpenProb else leftEyeOpenProb
         val effectiveRight = if (swapEyes) leftEyeOpenProb else rightEyeOpenProb
+        val reqLeftOpen = if (swapEyes) rightOpenThreshold else leftOpenThreshold
+        val reqRightOpen = if (swapEyes) leftOpenThreshold else rightOpenThreshold
 
         if (effectiveRight >= reopenThreshold) {
             awaitingRightReopen = false
@@ -86,30 +101,40 @@ class WinkDetector(
         val inCooldown = (timestampMs - lastTriggerMs) < cooldownMs
 
         // Right eye closed, left eye clearly open
-        val isRightWink = effectiveRight <= closedThreshold && effectiveLeft >= openThreshold
+        val isRightWink = effectiveRight <= closedThreshold && effectiveLeft >= reqLeftOpen
         if (isRightWink && !awaitingRightReopen && !inCooldown) {
             val start = rightWinkStartMs ?: timestampMs.also { rightWinkStartMs = it }
-            if (timestampMs - start >= minHoldMs) {
+            val heldMs = timestampMs - start
+            if (heldMs >= minHoldMs) {
                 rightWinkStartMs = null
                 leftWinkStartMs = null
                 awaitingRightReopen = true
                 lastTriggerMs = timestampMs
-                return WinkAction.RIGHT_LIKE_OR_CLOSE
+                return WinkDetectionResult(
+                    action = WinkAction.RIGHT_LIKE_OR_CLOSE,
+                    closedEyeProb = effectiveRight,
+                    holdDurationMs = heldMs
+                )
             }
         } else if (!isRightWink) {
             rightWinkStartMs = null
         }
 
         // Left eye closed, right eye clearly open
-        val isLeftWink = effectiveLeft <= closedThreshold && effectiveRight >= openThreshold
+        val isLeftWink = effectiveLeft <= closedThreshold && effectiveRight >= reqRightOpen
         if (isLeftWink && !awaitingLeftReopen && !inCooldown) {
             val start = leftWinkStartMs ?: timestampMs.also { leftWinkStartMs = it }
-            if (timestampMs - start >= minHoldMs) {
+            val heldMs = timestampMs - start
+            if (heldMs >= minHoldMs) {
                 leftWinkStartMs = null
                 rightWinkStartMs = null
                 awaitingLeftReopen = true
                 lastTriggerMs = timestampMs
-                return WinkAction.LEFT_SHARE_OR_CLOSE
+                return WinkDetectionResult(
+                    action = WinkAction.LEFT_SHARE_OR_CLOSE,
+                    closedEyeProb = effectiveLeft,
+                    holdDurationMs = heldMs
+                )
             }
         } else if (!isLeftWink) {
             leftWinkStartMs = null
@@ -120,9 +145,8 @@ class WinkDetector(
 }
 
 /**
- * Finite-state machine for single-gesture vertical head/gaze scrolling:
- * - 1 deliberate movement UP -> Scroll Up
- * - 1 deliberate movement DOWN -> Scroll Down
+ * Finite-state machine for single-gesture vertical head/gaze scrolling with
+ * independent directional thresholds and near-miss tracking for local adaptation.
  */
 class GestureStateMachine(
     private val baselineWindowMs: Long = 2000L,
@@ -136,12 +160,27 @@ class GestureStateMachine(
         private set
 
     var angleThresholdDeg: Float = GazeSettings.DEFAULT_ANGLE_SENSITIVITY_DEG
+        set(value) {
+            field = value
+            upThresholdDeg = value
+            downThresholdDeg = value
+        }
+
+    var upThresholdDeg: Float = GazeSettings.DEFAULT_ANGLE_SENSITIVITY_DEG
+    var downThresholdDeg: Float = GazeSettings.DEFAULT_ANGLE_SENSITIVITY_DEG
     var cooldownMs: Long = GazeSettings.DEFAULT_COOLDOWN_MS
 
     private var lastTriggerMs: Long = -10_000L
     private var lastTriggeredDirection: ScrollDirection? = null
     private var lastEvaluatedPitch: Float? = null
     private var currentBaselineDeg: Float = 0f
+
+    // Sub-threshold excursion tracking for near-miss intent learning
+    private var excursionDirection: ScrollDirection? = null
+    private var excursionPeakAbsDeg: Float = 0f
+    private var excursionStartMs: Long = 0L
+
+    var onNearMissDetected: ((ScrollDirection, Float) -> Unit)? = null
 
     fun reset() {
         baselineSamples.clear()
@@ -150,6 +189,8 @@ class GestureStateMachine(
         lastTriggeredDirection = null
         lastEvaluatedPitch = null
         currentBaselineDeg = 0f
+        excursionDirection = null
+        excursionPeakAbsDeg = 0f
     }
 
     fun evaluate(
@@ -157,7 +198,6 @@ class GestureStateMachine(
         combinedPitchDeg: Float,
         eyesOpenAvg: Float
     ): GestureEvaluation {
-        // Ignore frames where both eyes are tightly shut (natural blink)
         if (eyesOpenAvg in 0f..0.15f) {
             return GestureEvaluation(
                 state = state,
@@ -174,8 +214,10 @@ class GestureStateMachine(
             lastEvaluatedPitch = combinedPitchDeg
         }
 
-        val threshold = angleThresholdDeg.coerceAtLeast(3.0f)
-        val returnBand = threshold * 0.50f
+        val upThresh = upThresholdDeg.coerceAtLeast(3.0f)
+        val downThresh = downThresholdDeg.coerceAtLeast(3.0f)
+        val activeThresh = if ((combinedPitchDeg - currentBaselineDeg) >= 0f) upThresh else downThresh
+        val returnBand = activeThresh * 0.50f
         val delta = combinedPitchDeg - currentBaselineDeg
         val inCooldown = (timestampMs - lastTriggerMs) < cooldownMs
         val prevPitch = lastEvaluatedPitch ?: combinedPitchDeg
@@ -191,20 +233,25 @@ class GestureStateMachine(
 
             GestureState.IDLE -> {
                 if (!inCooldown) {
-                    if (delta >= threshold) {
+                    if (delta >= upThresh) {
                         state = GestureState.TRIGGER_SCROLL_UP
                         lastTriggerMs = timestampMs
                         lastTriggeredDirection = ScrollDirection.UP
                         triggered = ScrollDirection.UP
-                    } else if (delta <= -threshold) {
+                        excursionDirection = null
+                        excursionPeakAbsDeg = 0f
+                    } else if (delta <= -downThresh) {
                         state = GestureState.TRIGGER_SCROLL_DOWN
                         lastTriggerMs = timestampMs
                         lastTriggeredDirection = ScrollDirection.DOWN
                         triggered = ScrollDirection.DOWN
+                        excursionDirection = null
+                        excursionPeakAbsDeg = 0f
                     } else {
+                        trackNearMissExcursion(timestampMs, delta, upThresh, downThresh)
                         recordBaselineSample(timestampMs, combinedPitchDeg)
                     }
-                } else if (isSteady && abs(delta) < threshold * 0.7f) {
+                } else if (isSteady && abs(delta) < activeThresh * 0.7f) {
                     recordBaselineSample(timestampMs, combinedPitchDeg)
                 }
             }
@@ -239,6 +286,36 @@ class GestureStateMachine(
         )
     }
 
+    private fun trackNearMissExcursion(
+        timestampMs: Long,
+        delta: Float,
+        upThresh: Float,
+        downThresh: Float
+    ) {
+        val dir = if (delta >= 0f) ScrollDirection.UP else ScrollDirection.DOWN
+        val thresh = if (dir == ScrollDirection.UP) upThresh else downThresh
+        val absDelta = abs(delta)
+
+        if (absDelta >= thresh * 0.65f) {
+            if (excursionDirection != dir) {
+                excursionDirection = dir
+                excursionPeakAbsDeg = absDelta
+                excursionStartMs = timestampMs
+            } else if (absDelta > excursionPeakAbsDeg) {
+                excursionPeakAbsDeg = absDelta
+            }
+        } else if (absDelta <= thresh * 0.42f && excursionDirection != null) {
+            val duration = timestampMs - excursionStartMs
+            val recordedDir = excursionDirection
+            val peak = excursionPeakAbsDeg
+            excursionDirection = null
+            excursionPeakAbsDeg = 0f
+            if (recordedDir != null && duration in 80L..900L) {
+                onNearMissDetected?.invoke(recordedDir, peak)
+            }
+        }
+    }
+
     private fun statusForState(timestampMs: Long): OverlayStatus {
         val recentlyTriggered = (timestampMs - lastTriggerMs) < triggerFeedbackDurationMs
         if (recentlyTriggered) {
@@ -270,17 +347,32 @@ class GestureStateMachine(
 
 class FaceGazeAnalyzer(
     private val onScrollGestureDetected: (ScrollDirection) -> Unit,
-    private val onWinkDetected: (WinkAction) -> Unit
+    private val onWinkDetected: (WinkAction) -> Unit,
+    private val onAdaptiveProfileUpdated: (AdaptiveProfile) -> Unit = {}
 ) : ImageAnalysis.Analyzer {
 
     private val stateMachine = GestureStateMachine()
     private val winkDetector = WinkDetector()
+    private val learner = AdaptiveIntentLearner()
 
     @Volatile
     private var lastWinkFeedbackMs: Long = -10_000L
 
     @Volatile
     private var lastWinkFeedbackAction: WinkAction? = null
+
+    @Volatile
+    private var lastProfilePersistMs: Long = 0L
+
+    init {
+        stateMachine.onNearMissDetected = { dir, peak ->
+            val now = SystemClock.elapsedRealtime()
+            if (learner.onNearMissGesture(now, dir, peak)) {
+                applyAdaptiveThresholds()
+                persistProfile(force = true, nowMs = now)
+            }
+        }
+    }
 
     @Volatile
     var isPaused: Boolean = false
@@ -292,11 +384,44 @@ class FaceGazeAnalyzer(
             }
         }
 
+    fun loadAdaptiveProfile(profile: AdaptiveProfile) {
+        learner.loadProfile(profile)
+        applyAdaptiveThresholds()
+    }
+
     fun updateSettings(settings: GazeSettings) {
-        stateMachine.angleThresholdDeg = settings.angleSensitivityDeg
+        learner.enabled = settings.adaptiveLearningEnabled
+        learner.baseSensitivityDeg = settings.angleSensitivityDeg
         stateMachine.cooldownMs = settings.cooldownMs
         winkDetector.enabled = settings.winkActionsEnabled
         winkDetector.swapEyes = settings.swapEyes
+        applyAdaptiveThresholds()
+    }
+
+    fun flushPendingLearning() {
+        val now = SystemClock.elapsedRealtime()
+        if (learner.flushPendingConfirmation(now)) {
+            applyAdaptiveThresholds()
+            persistProfile(force = true, nowMs = now)
+        }
+    }
+
+    private fun applyAdaptiveThresholds() {
+        stateMachine.upThresholdDeg = learner.effectiveUpThresholdDeg()
+        stateMachine.downThresholdDeg = learner.effectiveDownThresholdDeg()
+        winkDetector.closedThreshold = learner.effectiveWinkClosedThreshold()
+        winkDetector.leftOpenThreshold = learner.effectiveLeftOpenThreshold()
+        winkDetector.rightOpenThreshold = learner.effectiveRightOpenThreshold()
+        winkDetector.minHoldMs = learner.effectiveWinkHoldMs()
+    }
+
+    private fun persistProfile(force: Boolean, nowMs: Long) {
+        val current = learner.profile
+        GazeEngineBus.updateAdaptiveProfile(current)
+        if (force || (nowMs - lastProfilePersistMs) >= 8000L) {
+            lastProfilePersistMs = nowMs
+            onAdaptiveProfileUpdated(current)
+        }
     }
 
     private val detectorOptions = FaceDetectorOptions.Builder()
@@ -355,7 +480,7 @@ class FaceGazeAnalyzer(
                 val eyeOpenScore = computeEyeOpenScore(primaryFace)
                 val combinedPitch = computeCombinedPitchAndGaze(primaryFace)
 
-                val winkAction = winkDetector.evaluate(
+                val winkResult = winkDetector.evaluateDetailed(
                     timestampMs = nowMs,
                     leftEyeOpenProb = primaryFace.leftEyeOpenProbability,
                     rightEyeOpenProb = primaryFace.rightEyeOpenProbability
@@ -367,11 +492,32 @@ class FaceGazeAnalyzer(
                     eyesOpenAvg = eyeOpenScore
                 )
 
-                if (winkAction != null) {
+                var shouldPersist = false
+                var forcePersist = false
+
+                if (evaluation.state == GestureState.IDLE && winkResult == null) {
+                    if (learner.observeRestingFrame(
+                            timestampMs = nowMs,
+                            deltaPitchDeg = evaluation.deltaPitchDeg,
+                            leftEyeOpenProb = primaryFace.leftEyeOpenProbability,
+                            rightEyeOpenProb = primaryFace.rightEyeOpenProbability
+                        )
+                    ) {
+                        applyAdaptiveThresholds()
+                        shouldPersist = true
+                    }
+                }
+
+                if (winkResult != null) {
                     lastWinkFeedbackMs = nowMs
-                    lastWinkFeedbackAction = winkAction
-                    GazeEngineBus.recordWinkTriggered(winkAction)
-                    onWinkDetected(winkAction)
+                    lastWinkFeedbackAction = winkResult.action
+                    if (learner.onWinkConfirmed(winkResult.closedEyeProb, winkResult.holdDurationMs)) {
+                        applyAdaptiveThresholds()
+                        shouldPersist = true
+                        forcePersist = true
+                    }
+                    GazeEngineBus.recordWinkTriggered(winkResult.action)
+                    onWinkDetected(winkResult.action)
                 }
 
                 val effectiveStatus = if ((nowMs - lastWinkFeedbackMs) < 750L) {
@@ -393,8 +539,17 @@ class FaceGazeAnalyzer(
                 )
 
                 evaluation.triggeredScroll?.let { direction ->
+                    if (learner.onScrollTriggered(nowMs, direction, evaluation.deltaPitchDeg)) {
+                        applyAdaptiveThresholds()
+                        shouldPersist = true
+                        forcePersist = true
+                    }
                     GazeEngineBus.recordScrollTriggered(direction)
                     onScrollGestureDetected(direction)
+                }
+
+                if (shouldPersist) {
+                    persistProfile(force = forcePersist, nowMs = nowMs)
                 }
             }
             .addOnFailureListener { error ->

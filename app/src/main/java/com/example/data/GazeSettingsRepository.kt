@@ -6,8 +6,10 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.vision.AdaptiveProfile
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -18,7 +20,8 @@ data class GazeSettings(
     val scrollDurationMs: Long = DEFAULT_SCROLL_DURATION_MS,
     val cooldownMs: Long = DEFAULT_COOLDOWN_MS,
     val winkActionsEnabled: Boolean = true,
-    val swapEyes: Boolean = false
+    val swapEyes: Boolean = false,
+    val adaptiveLearningEnabled: Boolean = true
 ) {
     companion object {
         const val DEFAULT_ANGLE_SENSITIVITY_DEG = 8.5f
@@ -44,6 +47,18 @@ class GazeSettingsRepository(private val context: Context) {
         val COOLDOWN_MS = longPreferencesKey("gesture_cooldown_ms")
         val WINK_ACTIONS_ENABLED = booleanPreferencesKey("wink_actions_enabled")
         val SWAP_EYES = booleanPreferencesKey("swap_eyes")
+        val ADAPTIVE_LEARNING_ENABLED = booleanPreferencesKey("adaptive_learning_enabled")
+
+        // Locally learned user intent profile
+        val LEARNED_UP_DEG = floatPreferencesKey("learned_up_deg")
+        val LEARNED_DOWN_DEG = floatPreferencesKey("learned_down_deg")
+        val LEARNED_JITTER_DEG = floatPreferencesKey("learned_jitter_deg")
+        val LEARNED_LEFT_OPEN = floatPreferencesKey("learned_left_open")
+        val LEARNED_RIGHT_OPEN = floatPreferencesKey("learned_right_open")
+        val LEARNED_WINK_CLOSED = floatPreferencesKey("learned_wink_closed")
+        val LEARNED_WINK_HOLD_MS = longPreferencesKey("learned_wink_hold_ms")
+        val LEARNED_CONFIRMED_COUNT = intPreferencesKey("learned_confirmed_count")
+        val LEARNED_CORRECTION_COUNT = intPreferencesKey("learned_correction_count")
     }
 
     val settingsFlow: Flow<GazeSettings> = context.gazeDataStore.data.map { prefs ->
@@ -58,7 +73,26 @@ class GazeSettingsRepository(private val context: Context) {
                 ?: GazeSettings.DEFAULT_COOLDOWN_MS)
                 .coerceIn(GazeSettings.MIN_COOLDOWN_MS, GazeSettings.MAX_COOLDOWN_MS),
             winkActionsEnabled = prefs[Keys.WINK_ACTIONS_ENABLED] ?: true,
-            swapEyes = prefs[Keys.SWAP_EYES] ?: false
+            swapEyes = prefs[Keys.SWAP_EYES] ?: false,
+            adaptiveLearningEnabled = prefs[Keys.ADAPTIVE_LEARNING_ENABLED] ?: true
+        )
+    }
+
+    val adaptiveProfileFlow: Flow<AdaptiveProfile> = context.gazeDataStore.data.map { prefs ->
+        AdaptiveProfile(
+            upThresholdDeg = (prefs[Keys.LEARNED_UP_DEG]
+                ?: GazeSettings.DEFAULT_ANGLE_SENSITIVITY_DEG)
+                .coerceIn(GazeSettings.MIN_ANGLE_DEG, GazeSettings.MAX_ANGLE_DEG),
+            downThresholdDeg = (prefs[Keys.LEARNED_DOWN_DEG]
+                ?: GazeSettings.DEFAULT_ANGLE_SENSITIVITY_DEG)
+                .coerceIn(GazeSettings.MIN_ANGLE_DEG, GazeSettings.MAX_ANGLE_DEG),
+            restingJitterDeg = (prefs[Keys.LEARNED_JITTER_DEG] ?: 0.8f).coerceIn(0.1f, 6.0f),
+            leftOpenBaseline = (prefs[Keys.LEARNED_LEFT_OPEN] ?: 0.88f).coerceIn(0.62f, 0.98f),
+            rightOpenBaseline = (prefs[Keys.LEARNED_RIGHT_OPEN] ?: 0.88f).coerceIn(0.62f, 0.98f),
+            winkClosedThreshold = (prefs[Keys.LEARNED_WINK_CLOSED] ?: 0.30f).coerceIn(0.20f, 0.42f),
+            winkHoldMs = (prefs[Keys.LEARNED_WINK_HOLD_MS] ?: 130L).coerceIn(95L, 210L),
+            confirmedGesturesCount = (prefs[Keys.LEARNED_CONFIRMED_COUNT] ?: 0).coerceAtLeast(0),
+            correctionCount = (prefs[Keys.LEARNED_CORRECTION_COUNT] ?: 0).coerceAtLeast(0)
         )
     }
 
@@ -101,6 +135,30 @@ class GazeSettingsRepository(private val context: Context) {
         }
     }
 
+    suspend fun updateAdaptiveLearningEnabled(enabled: Boolean) {
+        context.gazeDataStore.edit { prefs ->
+            prefs[Keys.ADAPTIVE_LEARNING_ENABLED] = enabled
+        }
+    }
+
+    suspend fun saveAdaptiveProfile(profile: AdaptiveProfile) {
+        context.gazeDataStore.edit { prefs ->
+            prefs[Keys.LEARNED_UP_DEG] = profile.upThresholdDeg
+            prefs[Keys.LEARNED_DOWN_DEG] = profile.downThresholdDeg
+            prefs[Keys.LEARNED_JITTER_DEG] = profile.restingJitterDeg
+            prefs[Keys.LEARNED_LEFT_OPEN] = profile.leftOpenBaseline
+            prefs[Keys.LEARNED_RIGHT_OPEN] = profile.rightOpenBaseline
+            prefs[Keys.LEARNED_WINK_CLOSED] = profile.winkClosedThreshold
+            prefs[Keys.LEARNED_WINK_HOLD_MS] = profile.winkHoldMs
+            prefs[Keys.LEARNED_CONFIRMED_COUNT] = profile.confirmedGesturesCount
+            prefs[Keys.LEARNED_CORRECTION_COUNT] = profile.correctionCount
+        }
+    }
+
+    suspend fun resetAdaptiveProfile() {
+        saveAdaptiveProfile(AdaptiveProfile())
+    }
+
     suspend fun resetDefaults() {
         context.gazeDataStore.edit { prefs ->
             prefs[Keys.ANGLE_SENSITIVITY] = GazeSettings.DEFAULT_ANGLE_SENSITIVITY_DEG
@@ -108,6 +166,7 @@ class GazeSettingsRepository(private val context: Context) {
             prefs[Keys.COOLDOWN_MS] = GazeSettings.DEFAULT_COOLDOWN_MS
             prefs[Keys.WINK_ACTIONS_ENABLED] = true
             prefs[Keys.SWAP_EYES] = false
+            prefs[Keys.ADAPTIVE_LEARNING_ENABLED] = true
         }
     }
 }

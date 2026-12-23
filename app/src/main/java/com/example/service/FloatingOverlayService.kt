@@ -47,7 +47,11 @@ import com.example.data.GazeSettingsRepository
 import com.example.vision.FaceGazeAnalyzer
 import com.example.vision.GazeEngineBus
 import com.example.vision.OverlayStatus
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -69,6 +73,8 @@ class FloatingOverlayService : LifecycleService() {
     private var statusLabelView: TextView? = null
     private var overlayParams: WindowManager.LayoutParams? = null
 
+    private val persistenceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     override fun onCreate() {
         super.onCreate()
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -84,6 +90,11 @@ class FloatingOverlayService : LifecycleService() {
             },
             onWinkDetected = { winkAction ->
                 AutoScrollAccessibilityService.dispatchWinkAction(winkAction)
+            },
+            onAdaptiveProfileUpdated = { profile ->
+                persistenceScope.launch {
+                    settingsRepository.saveAdaptiveProfile(profile)
+                }
             }
         )
 
@@ -210,6 +221,10 @@ class FloatingOverlayService : LifecycleService() {
 
     private fun observeSettingsAndTelemetry() {
         lifecycleScope.launch {
+            val savedProfile = settingsRepository.adaptiveProfileFlow.first()
+            faceGazeAnalyzer.loadAdaptiveProfile(savedProfile)
+            GazeEngineBus.updateAdaptiveProfile(savedProfile)
+
             settingsRepository.settingsFlow.collectLatest { settings ->
                 currentSettings = settings
                 faceGazeAnalyzer.updateSettings(settings)
@@ -471,6 +486,7 @@ class FloatingOverlayService : LifecycleService() {
     }
 
     override fun onDestroy() {
+        runCatching { faceGazeAnalyzer.flushPendingLearning() }
         GazeEngineBus.setServiceRunning(false)
         runCatching { cameraProvider?.unbindAll() }
         runCatching { faceGazeAnalyzer.close() }

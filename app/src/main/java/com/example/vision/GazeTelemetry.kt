@@ -37,7 +37,8 @@ data class GazeTelemetry(
     val scrollCount: Int = 0,
     val actionCount: Int = 0,
     val lastDirection: ScrollDirection? = null,
-    val lastWinkAction: WinkAction? = null
+    val lastWinkAction: WinkAction? = null,
+    val adaptiveProfile: AdaptiveProfile = AdaptiveProfile()
 )
 
 object GazeEngineBus {
@@ -133,5 +134,9 @@ object GazeEngineBus {
                 lastWinkAction = action
             )
         }
+    }
+
+    fun updateAdaptiveProfile(profile: AdaptiveProfile) {
+        _telemetry.update { it.copy(adaptiveProfile = profile) }
     }
 }

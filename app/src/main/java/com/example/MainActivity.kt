@@ -160,6 +160,8 @@ fun GazeScrollApp(
         onCooldownChanged = viewModel::onCooldownChanged,
         onWinkActionsChanged = viewModel::onWinkActionsEnabledChanged,
         onSwapEyesChanged = viewModel::onSwapEyesChanged,
+        onAdaptiveLearningChanged = viewModel::onAdaptiveLearningChanged,
+        onResetAdaptiveLearning = viewModel::resetAdaptiveProfile,
         onResetDefaults = viewModel::resetDefaults,
         onTogglePause = {
             val toggleIntent = Intent(context, FloatingOverlayService::class.java).apply {
@@ -190,6 +192,8 @@ fun GazeScrollScreen(
     onCooldownChanged: (Long) -> Unit,
     onWinkActionsChanged: (Boolean) -> Unit,
     onSwapEyesChanged: (Boolean) -> Unit,
+    onAdaptiveLearningChanged: (Boolean) -> Unit,
+    onResetAdaptiveLearning: () -> Unit,
     onResetDefaults: () -> Unit,
     onTogglePause: () -> Unit,
     onStartBackground: () -> Unit,
@@ -235,11 +239,14 @@ fun GazeScrollScreen(
 
                 CalibrationCard(
                     settings = uiState.settings,
+                    adaptiveProfile = uiState.adaptiveProfile,
                     onAngleChanged = onAngleChanged,
                     onScrollDurationChanged = onScrollDurationChanged,
                     onCooldownChanged = onCooldownChanged,
                     onWinkActionsChanged = onWinkActionsChanged,
                     onSwapEyesChanged = onSwapEyesChanged,
+                    onAdaptiveLearningChanged = onAdaptiveLearningChanged,
+                    onResetAdaptiveLearning = onResetAdaptiveLearning,
                     onResetDefaults = onResetDefaults
                 )
 
@@ -595,11 +602,14 @@ private fun PermissionRow(
 @Composable
 private fun CalibrationCard(
     settings: GazeSettings,
+    adaptiveProfile: com.example.vision.AdaptiveProfile,
     onAngleChanged: (Float) -> Unit,
     onScrollDurationChanged: (Long) -> Unit,
     onCooldownChanged: (Long) -> Unit,
     onWinkActionsChanged: (Boolean) -> Unit,
     onSwapEyesChanged: (Boolean) -> Unit,
+    onAdaptiveLearningChanged: (Boolean) -> Unit,
+    onResetAdaptiveLearning: () -> Unit,
     onResetDefaults: () -> Unit
 ) {
     Surface(
@@ -629,6 +639,54 @@ private fun CalibrationCard(
                     Text(stringResource(R.string.btn_reset_defaults))
                 }
             }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(
+                        text = stringResource(R.string.toggle_adaptive_title),
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    val summary = if (adaptiveProfile.totalSamples > 0) {
+                        "↑${String.format("%.1f", adaptiveProfile.upThresholdDeg)}° " +
+                            "↓${String.format("%.1f", adaptiveProfile.downThresholdDeg)}° • " +
+                            "${adaptiveProfile.totalSamples} amostras locais"
+                    } else {
+                        stringResource(R.string.toggle_adaptive_desc)
+                    }
+                    Text(
+                        text = summary,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = settings.adaptiveLearningEnabled,
+                    onCheckedChange = onAdaptiveLearningChanged,
+                    modifier = Modifier.testTag("switch_adaptive_learning")
+                )
+            }
+
+            if (adaptiveProfile.totalSamples > 0) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(
+                        onClick = onResetAdaptiveLearning,
+                        modifier = Modifier.testTag("reset_learning_button")
+                    ) {
+                        Text(stringResource(R.string.btn_reset_learning))
+                    }
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),

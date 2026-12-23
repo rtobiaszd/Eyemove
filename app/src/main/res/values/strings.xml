@@ -44,6 +44,9 @@
     <string name="toggle_wink_title">Cliques por piscada</string>
     <string name="toggle_wink_desc">Dir: Curtir ou Fechar/Pular • Esq: Enviar ou Fechar/Pular</string>
     <string name="toggle_swap_eyes_title">Inverter olho esquerdo/direito</string>
+    <string name="toggle_adaptive_title">Aprendizado local</string>
+    <string name="toggle_adaptive_desc">Ajusta ângulos e piscadas automaticamente conforme seu uso.</string>
+    <string name="btn_reset_learning">Zerar aprendizado</string>
 
     <string name="permissions_required_hint">Libere as 3 permissões acima para iniciar.</string>
 </resources>
