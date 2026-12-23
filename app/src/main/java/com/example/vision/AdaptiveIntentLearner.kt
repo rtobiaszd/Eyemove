@@ -15,6 +15,11 @@ data class AdaptiveProfile(
     val winkHoldMs: Long = 130L,
     val gazeBiasNormX: Float = 0f,
     val gazeBiasNormY: Float = 0f,
+    val eyeGainX: Float = 1.0f,
+    val eyeGainY: Float = 1.0f,
+    val eyeOffsetX: Float = 0f,
+    val eyeOffsetY: Float = 0f,
+    val isEyeMouseCalibrated: Boolean = false,
     val velocitySensitivityBoost: Float = 1.0f,
     val spatialPriorGrid: List<Float> = List(SPATIAL_GRID_CELLS) { 0f },
     val lastCorrectionSummary: String = "",
@@ -62,6 +67,18 @@ class AdaptiveIntentLearner(
 
     fun loadProfile(newProfile: AdaptiveProfile) {
         profile = sanitizeProfile(newProfile)
+    }
+
+    fun applyEyeCalibration(matrix: EyeCalibrationMatrix): AdaptiveProfile {
+        profile = profile.copy(
+            eyeGainX = matrix.gainX.coerceIn(0.55f, 4.20f),
+            eyeGainY = matrix.gainY.coerceIn(0.55f, 4.20f),
+            eyeOffsetX = matrix.offsetX.coerceIn(-0.28f, 0.28f),
+            eyeOffsetY = matrix.offsetY.coerceIn(-0.28f, 0.28f),
+            isEyeMouseCalibrated = matrix.isCalibrated,
+            lastCorrectionSummary = "Mouse ocular calibrado (5 pontos)"
+        )
+        return profile
     }
 
     fun resetProfile(baseAngleDeg: Float = baseSensitivityDeg): AdaptiveProfile {

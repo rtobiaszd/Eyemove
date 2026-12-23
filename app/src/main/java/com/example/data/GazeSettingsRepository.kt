@@ -23,13 +23,15 @@ data class GazeSettings(
     val swapEyes: Boolean = false,
     val adaptiveLearningEnabled: Boolean = true,
     val horizontalScrollEnabled: Boolean = true,
-    val heatmapOverlayEnabled: Boolean = true
+    val heatmapOverlayEnabled: Boolean = true,
+    val gazePointerGain: Float = DEFAULT_GAZE_POINTER_GAIN
 ) {
     companion object {
         const val DEFAULT_ANGLE_SENSITIVITY_DEG = 8.5f
         const val DEFAULT_HORIZONTAL_SENSITIVITY_DEG = 11.0f
         const val DEFAULT_SCROLL_DURATION_MS = 260L
         const val DEFAULT_COOLDOWN_MS = 900L
+        const val DEFAULT_GAZE_POINTER_GAIN = 1.25f
 
         const val MIN_ANGLE_DEG = 4.0f
         const val MAX_ANGLE_DEG = 18.0f
@@ -39,6 +41,9 @@ data class GazeSettings(
 
         const val MIN_COOLDOWN_MS = 450L
         const val MAX_COOLDOWN_MS = 2000L
+
+        const val MIN_POINTER_GAIN = 0.70f
+        const val MAX_POINTER_GAIN = 3.00f
     }
 }
 
@@ -53,6 +58,7 @@ class GazeSettingsRepository(private val context: Context) {
         val ADAPTIVE_LEARNING_ENABLED = booleanPreferencesKey("adaptive_learning_enabled")
         val HORIZONTAL_SCROLL_ENABLED = booleanPreferencesKey("horizontal_scroll_enabled")
         val HEATMAP_OVERLAY_ENABLED = booleanPreferencesKey("heatmap_overlay_enabled")
+        val GAZE_POINTER_GAIN = floatPreferencesKey("gaze_pointer_gain")
 
         val LEARNED_UP_DEG = floatPreferencesKey("learned_up_deg")
         val LEARNED_DOWN_DEG = floatPreferencesKey("learned_down_deg")
@@ -65,6 +71,11 @@ class GazeSettingsRepository(private val context: Context) {
         val LEARNED_WINK_HOLD_MS = longPreferencesKey("learned_wink_hold_ms")
         val LEARNED_BIAS_X = floatPreferencesKey("learned_gaze_bias_x")
         val LEARNED_BIAS_Y = floatPreferencesKey("learned_gaze_bias_y")
+        val LEARNED_EYE_GAIN_X = floatPreferencesKey("learned_eye_gain_x")
+        val LEARNED_EYE_GAIN_Y = floatPreferencesKey("learned_eye_gain_y")
+        val LEARNED_EYE_OFFSET_X = floatPreferencesKey("learned_eye_offset_x")
+        val LEARNED_EYE_OFFSET_Y = floatPreferencesKey("learned_eye_offset_y")
+        val LEARNED_EYE_CALIBRATED = booleanPreferencesKey("learned_eye_calibrated")
         val LEARNED_CONFIRMED_COUNT = intPreferencesKey("learned_confirmed_count")
         val LEARNED_CORRECTION_COUNT = intPreferencesKey("learned_correction_count")
         val LEARNED_VELOCITY_BOOST = floatPreferencesKey("learned_velocity_boost")
@@ -87,7 +98,10 @@ class GazeSettingsRepository(private val context: Context) {
             swapEyes = prefs[Keys.SWAP_EYES] ?: false,
             adaptiveLearningEnabled = prefs[Keys.ADAPTIVE_LEARNING_ENABLED] ?: true,
             horizontalScrollEnabled = prefs[Keys.HORIZONTAL_SCROLL_ENABLED] ?: true,
-            heatmapOverlayEnabled = prefs[Keys.HEATMAP_OVERLAY_ENABLED] ?: true
+            heatmapOverlayEnabled = prefs[Keys.HEATMAP_OVERLAY_ENABLED] ?: true,
+            gazePointerGain = (prefs[Keys.GAZE_POINTER_GAIN]
+                ?: GazeSettings.DEFAULT_GAZE_POINTER_GAIN)
+                .coerceIn(GazeSettings.MIN_POINTER_GAIN, GazeSettings.MAX_POINTER_GAIN)
         )
     }
 
@@ -123,6 +137,11 @@ class GazeSettingsRepository(private val context: Context) {
             winkHoldMs = (prefs[Keys.LEARNED_WINK_HOLD_MS] ?: 130L).coerceIn(95L, 210L),
             gazeBiasNormX = (prefs[Keys.LEARNED_BIAS_X] ?: 0f).coerceIn(-0.18f, 0.18f),
             gazeBiasNormY = (prefs[Keys.LEARNED_BIAS_Y] ?: 0f).coerceIn(-0.18f, 0.18f),
+            eyeGainX = (prefs[Keys.LEARNED_EYE_GAIN_X] ?: 1.0f).coerceIn(0.55f, 4.20f),
+            eyeGainY = (prefs[Keys.LEARNED_EYE_GAIN_Y] ?: 1.0f).coerceIn(0.55f, 4.20f),
+            eyeOffsetX = (prefs[Keys.LEARNED_EYE_OFFSET_X] ?: 0f).coerceIn(-0.28f, 0.28f),
+            eyeOffsetY = (prefs[Keys.LEARNED_EYE_OFFSET_Y] ?: 0f).coerceIn(-0.28f, 0.28f),
+            isEyeMouseCalibrated = prefs[Keys.LEARNED_EYE_CALIBRATED] ?: false,
             velocitySensitivityBoost = (prefs[Keys.LEARNED_VELOCITY_BOOST] ?: 1.0f).coerceIn(0.75f, 1.35f),
             spatialPriorGrid = parsedGrid,
             lastCorrectionSummary = prefs[Keys.LEARNED_CORRECTION_SUMMARY].orEmpty(),
@@ -188,6 +207,15 @@ class GazeSettingsRepository(private val context: Context) {
         }
     }
 
+    suspend fun updateGazePointerGain(gain: Float) {
+        context.gazeDataStore.edit { prefs ->
+            prefs[Keys.GAZE_POINTER_GAIN] = gain.coerceIn(
+                GazeSettings.MIN_POINTER_GAIN,
+                GazeSettings.MAX_POINTER_GAIN
+            )
+        }
+    }
+
     suspend fun saveAdaptiveProfile(profile: AdaptiveProfile) {
         context.gazeDataStore.edit { prefs ->
             prefs[Keys.LEARNED_UP_DEG] = profile.upThresholdDeg
@@ -201,6 +229,11 @@ class GazeSettingsRepository(private val context: Context) {
             prefs[Keys.LEARNED_WINK_HOLD_MS] = profile.winkHoldMs
             prefs[Keys.LEARNED_BIAS_X] = profile.gazeBiasNormX
             prefs[Keys.LEARNED_BIAS_Y] = profile.gazeBiasNormY
+            prefs[Keys.LEARNED_EYE_GAIN_X] = profile.eyeGainX
+            prefs[Keys.LEARNED_EYE_GAIN_Y] = profile.eyeGainY
+            prefs[Keys.LEARNED_EYE_OFFSET_X] = profile.eyeOffsetX
+            prefs[Keys.LEARNED_EYE_OFFSET_Y] = profile.eyeOffsetY
+            prefs[Keys.LEARNED_EYE_CALIBRATED] = profile.isEyeMouseCalibrated
             prefs[Keys.LEARNED_VELOCITY_BOOST] = profile.velocitySensitivityBoost
             prefs[Keys.LEARNED_SPATIAL_GRID] = profile.spatialPriorGrid.joinToString(",") {
                 String.format(java.util.Locale.US, "%.3f", it)
@@ -225,6 +258,7 @@ class GazeSettingsRepository(private val context: Context) {
             prefs[Keys.ADAPTIVE_LEARNING_ENABLED] = true
             prefs[Keys.HORIZONTAL_SCROLL_ENABLED] = true
             prefs[Keys.HEATMAP_OVERLAY_ENABLED] = true
+            prefs[Keys.GAZE_POINTER_GAIN] = GazeSettings.DEFAULT_GAZE_POINTER_GAIN
         }
     }
 }

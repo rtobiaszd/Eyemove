@@ -462,6 +462,10 @@ class FaceGazeAnalyzer(
     private val winkDetector = WinkDetector()
     private val learner = AdaptiveIntentLearner()
     private val cameraSignalExtractor = CameraSignalExtractor()
+    private val pointerFilter = OneEuroFilter2D(minCutoffHz = 1.15f, beta = 14.0f, dCutoffHz = 1.5f)
+
+    private data class GazeFixationPoint(val timestampMs: Long, val x: Float, val y: Float)
+    private val fixationHistory = ArrayDeque<GazeFixationPoint>(12)
 
     @Volatile
     private var lastWinkFeedbackMs: Long = -10_000L
@@ -472,8 +476,14 @@ class FaceGazeAnalyzer(
     @Volatile
     private var lastProfilePersistMs: Long = 0L
 
+    @Volatile
+    private var pointerGain: Float = GazeSettings.DEFAULT_GAZE_POINTER_GAIN
+
     private var smoothedGazeX: Float = 0.5f
     private var smoothedGazeY: Float = 0.5f
+    private var mouseHeadAnchorInitialized = false
+    private var mouseHeadAnchorPitch = 0f
+    private var mouseHeadAnchorYaw = 0f
     private var frameCounter = 0
     private var latestImageMetrics = FrameImageMetrics(0.55f, 0.50f, 0f)
 
@@ -503,6 +513,9 @@ class FaceGazeAnalyzer(
                 stateMachine.reset()
                 winkDetector.reset()
                 cameraSignalExtractor.reset()
+                pointerFilter.reset(0.5f, 0.5f)
+                fixationHistory.clear()
+                mouseHeadAnchorInitialized = false
                 smoothedGazeX = 0.5f
                 smoothedGazeY = 0.5f
             }
@@ -516,6 +529,7 @@ class FaceGazeAnalyzer(
     fun updateSettings(settings: GazeSettings) {
         learner.enabled = settings.adaptiveLearningEnabled
         learner.baseSensitivityDeg = settings.angleSensitivityDeg
+        pointerGain = settings.gazePointerGain
         stateMachine.horizontalEnabled = settings.horizontalScrollEnabled
         stateMachine.cooldownMs = settings.cooldownMs
         winkDetector.enabled = settings.winkActionsEnabled
@@ -569,6 +583,7 @@ class FaceGazeAnalyzer(
     private val detectorOptions = FaceDetectorOptions.Builder()
         .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
         .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
+        .setContourMode(FaceDetectorOptions.CONTOUR_MODE_ALL)
         .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL)
         .setMinFaceSize(0.18f)
         .build()
@@ -637,6 +652,8 @@ class FaceGazeAnalyzer(
                 val nowMs = SystemClock.elapsedRealtime()
                 applyAdaptiveThresholds(latestImageMetrics.ambientLuma)
 
+                val leftOpen = primaryFace.leftEyeOpenProbability ?: 0.85f
+                val rightOpen = primaryFace.rightEyeOpenProbability ?: 0.85f
                 val eyeOpenScore = computeEyeOpenScore(primaryFace)
                 val (combinedPitch, combinedYaw) = computeRollCompensatedPitchAndYaw(primaryFace)
 
@@ -657,23 +674,63 @@ class FaceGazeAnalyzer(
                     eyesOpenAvg = eyeOpenScore
                 )
 
-                // Velocity-adaptive cursor smoothing (One-Euro inspired): steady on fixation, snappy on saccades
-                val rawTargetX = (0.5f - (evaluation.deltaYawDeg / 25f) + learner.profile.gazeBiasNormX)
-                    .coerceIn(0.04f, 0.96f)
-                val rawTargetY = (0.5f - (evaluation.deltaPitchDeg / 21f) + learner.profile.gazeBiasNormY)
-                    .coerceIn(0.04f, 0.96f)
+                // Separate slow head neutral anchor for mouse cursor so holding gaze on corners never drifts back
+                if (!mouseHeadAnchorInitialized) {
+                    mouseHeadAnchorInitialized = true
+                    mouseHeadAnchorPitch = combinedPitch
+                    mouseHeadAnchorYaw = combinedYaw
+                } else if (leftOpen > 0.65f && rightOpen > 0.65f &&
+                    abs(combinedPitch - mouseHeadAnchorPitch) < 12f &&
+                    abs(combinedYaw - mouseHeadAnchorYaw) < 12f
+                ) {
+                    // Ultra-slow posture drift adaptation (~15s time constant)
+                    mouseHeadAnchorPitch = mouseHeadAnchorPitch * 0.992f + combinedPitch * 0.008f
+                    mouseHeadAnchorYaw = mouseHeadAnchorYaw * 0.992f + combinedYaw * 0.008f
+                }
 
-                val cursorJump = hypot(rawTargetX - smoothedGazeX, rawTargetY - smoothedGazeY)
-                val priorBoost = learner.spatialPriorAt(rawTargetX, rawTargetY) * 0.08f
-                val adaptiveAlpha = (0.18f + cursorJump * 2.1f - priorBoost).coerceIn(0.14f, 0.56f)
+                val isWinkingOrBlinking = leftOpen < 0.54f || rightOpen < 0.54f || abs(leftOpen - rightOpen) > 0.22f
+                val irisObs = if (!isWinkingOrBlinking) {
+                    IrisGazeTracker.extractIrisObservation(imageProxy, primaryFace)
+                } else {
+                    null
+                }
 
-                smoothedGazeX = smoothedGazeX * (1f - adaptiveAlpha) + rawTargetX * adaptiveAlpha
-                smoothedGazeY = smoothedGazeY * (1f - adaptiveAlpha) + rawTargetY * adaptiveAlpha
+                val headVecX = (-(combinedYaw - mouseHeadAnchorYaw) / 20f).coerceIn(-1.1f, 1.1f)
+                val headVecY = (-(combinedPitch - mouseHeadAnchorPitch) / 16f).coerceIn(-1.1f, 1.1f)
+
+                val rawFeatureX: Float
+                val rawFeatureY: Float
+                if (irisObs != null) {
+                    rawFeatureX = (irisObs.normX * 0.72f + headVecX * 0.28f).coerceIn(-1.25f, 1.25f)
+                    rawFeatureY = (irisObs.normY * 0.72f + headVecY * 0.28f).coerceIn(-1.25f, 1.25f)
+                } else {
+                    rawFeatureX = headVecX
+                    rawFeatureY = headVecY
+                }
+
+                if (!isWinkingOrBlinking) {
+                    val prof = learner.profile
+                    val effGainX = prof.eyeGainX * pointerGain
+                    val effGainY = prof.eyeGainY * pointerGain
+                    val mappedX = (0.5f + rawFeatureX * effGainX * 0.5f + prof.eyeOffsetX + prof.gazeBiasNormX)
+                        .coerceIn(0.02f, 0.98f)
+                    val mappedY = (0.5f + rawFeatureY * effGainY * 0.5f + prof.eyeOffsetY + prof.gazeBiasNormY)
+                        .coerceIn(0.02f, 0.98f)
+
+                    val (fx, fy) = pointerFilter.filter(nowMs, mappedX, mappedY)
+                    smoothedGazeX = fx
+                    smoothedGazeY = fy
+
+                    fixationHistory.addLast(GazeFixationPoint(nowMs, fx, fy))
+                    while (fixationHistory.size > 10) {
+                        fixationHistory.removeFirst()
+                    }
+                }
 
                 var shouldPersist = false
                 var forcePersist = false
 
-                if (evaluation.state == GestureState.IDLE && winkResult == null) {
+                if (evaluation.state == GestureState.IDLE && winkResult == null && !isWinkingOrBlinking) {
                     if (learner.observeRestingFrame(
                             timestampMs = nowMs,
                             deltaPitchDeg = evaluation.deltaPitchDeg,
@@ -689,13 +746,17 @@ class FaceGazeAnalyzer(
                 if (winkResult != null) {
                     lastWinkFeedbackMs = nowMs
                     lastWinkFeedbackAction = winkResult.action
+                    // Use pre-wink stable fixation coordinate (~140ms before wink trigger) so eyelid closure never pulls aim!
+                    val preWinkTarget = fixationHistory.lastOrNull { (nowMs - it.timestampMs) >= 130L }
+                        ?: GazeFixationPoint(nowMs, smoothedGazeX, smoothedGazeY)
+
                     if (learner.onWinkConfirmed(winkResult.closedEyeProb, winkResult.holdDurationMs)) {
                         applyAdaptiveThresholds(latestImageMetrics.ambientLuma)
                         shouldPersist = true
                         forcePersist = true
                     }
                     GazeEngineBus.recordWinkTriggered(winkResult.action)
-                    onWinkDetected(winkResult.action, smoothedGazeX, smoothedGazeY)
+                    onWinkDetected(winkResult.action, preWinkTarget.x, preWinkTarget.y)
                 }
 
                 val effectiveStatus = if ((nowMs - lastWinkFeedbackMs) < 750L) {
@@ -724,7 +785,11 @@ class FaceGazeAnalyzer(
                         faceDistanceScore = faceDistanceScore,
                         headRollDeg = primaryFace.headEulerAngleZ,
                         angularVelocityDegPerSec = evaluation.angularVelocityDegPerSec,
-                        intentConfidence = evaluation.intentConfidence
+                        intentConfidence = evaluation.intentConfidence,
+                        irisTrackingActive = irisObs != null,
+                        irisConfidence = irisObs?.confidence ?: 0f,
+                        rawGazeFeatureX = rawFeatureX,
+                        rawGazeFeatureY = rawFeatureY
                     )
                 )
 

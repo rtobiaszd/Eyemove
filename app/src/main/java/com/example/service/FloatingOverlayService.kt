@@ -235,10 +235,13 @@ class FloatingOverlayService : LifecycleService() {
 
     private fun observeSettingsAndTelemetry() {
         lifecycleScope.launch {
-            val savedProfile = settingsRepository.adaptiveProfileFlow.first()
-            faceGazeAnalyzer.loadAdaptiveProfile(savedProfile)
-            GazeEngineBus.updateAdaptiveProfile(savedProfile)
+            settingsRepository.adaptiveProfileFlow.collectLatest { savedProfile ->
+                faceGazeAnalyzer.loadAdaptiveProfile(savedProfile)
+                GazeEngineBus.updateAdaptiveProfile(savedProfile)
+            }
+        }
 
+        lifecycleScope.launch {
             settingsRepository.settingsFlow.collectLatest { settings ->
                 currentSettings = settings
                 faceGazeAnalyzer.updateSettings(settings)
@@ -289,7 +292,7 @@ class FloatingOverlayService : LifecycleService() {
                 val resolutionSelector = ResolutionSelector.Builder()
                     .setResolutionStrategy(
                         ResolutionStrategy(
-                            Size(320, 240),
+                            Size(640, 480),
                             ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
                         )
                     )

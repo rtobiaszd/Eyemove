@@ -33,18 +33,23 @@ class GazeHeatmapOverlayView(context: Context) : View(context) {
     private var tapPulseStartMs = -10_000L
 
     private val heatPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val cursorWhiteBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 6.5f
+        color = Color.argb(215, 255, 255, 255)
+    }
     private val cursorRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 3.5f
-        color = Color.argb(185, 2, 132, 199)
+        color = Color.argb(235, 2, 132, 199)
     }
     private val cursorDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = Color.argb(210, 2, 132, 199)
+        color = Color.argb(245, 2, 132, 199)
     }
     private val cursorHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = Color.argb(42, 56, 189, 248)
+        color = Color.argb(46, 56, 189, 248)
     }
     private val tapRipplePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -151,9 +156,11 @@ class GazeHeatmapOverlayView(context: Context) : View(context) {
             val gx = gazeNormX * w
             val gy = gazeNormY * h
             val density = resources.displayMetrics.density
+            val ringR = 13.5f * density
             canvas.drawCircle(gx, gy, 24f * density, cursorHaloPaint)
-            canvas.drawCircle(gx, gy, 13f * density, cursorRingPaint)
-            canvas.drawCircle(gx, gy, 3.5f * density, cursorDotPaint)
+            canvas.drawCircle(gx, gy, ringR, cursorWhiteBorderPaint)
+            canvas.drawCircle(gx, gy, ringR, cursorRingPaint)
+            canvas.drawCircle(gx, gy, 4f * density, cursorDotPaint)
         }
 
         val rippleElapsed = now - tapPulseStartMs

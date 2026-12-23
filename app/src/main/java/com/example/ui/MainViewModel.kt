@@ -14,7 +14,9 @@ import com.example.context.LocalContextCollector
 import com.example.data.GazeSettings
 import com.example.data.GazeSettingsRepository
 import com.example.service.AutoScrollAccessibilityService
+import com.example.vision.AdaptiveIntentLearner
 import com.example.vision.AdaptiveProfile
+import com.example.vision.EyeCalibrationMatrix
 import com.example.vision.GazeEngineBus
 import com.example.vision.GazeTelemetry
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -129,6 +131,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun onHeatmapOverlayChanged(enabled: Boolean) {
         viewModelScope.launch {
             settingsRepository.updateHeatmapOverlayEnabled(enabled)
+        }
+    }
+
+    fun onGazePointerGainChanged(gain: Float) {
+        viewModelScope.launch {
+            settingsRepository.updateGazePointerGain(gain)
+        }
+    }
+
+    fun saveEyeCalibration(matrix: EyeCalibrationMatrix) {
+        viewModelScope.launch {
+            val current = GazeEngineBus.telemetry.value.adaptiveProfile
+            val learner = AdaptiveIntentLearner(current)
+            val updated = learner.applyEyeCalibration(matrix)
+            settingsRepository.saveAdaptiveProfile(updated)
+            GazeEngineBus.updateAdaptiveProfile(updated)
         }
     }
 

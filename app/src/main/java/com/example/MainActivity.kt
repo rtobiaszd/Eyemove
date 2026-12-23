@@ -5,12 +5,19 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.util.Size
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
+import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -24,6 +31,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -33,6 +41,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -44,6 +53,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
@@ -62,7 +72,14 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -74,10 +91,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.GazeSettings
@@ -85,7 +105,14 @@ import com.example.service.FloatingOverlayService
 import com.example.ui.GazeMainUiState
 import com.example.ui.MainViewModel
 import com.example.ui.theme.GazeScrollTheme
+import com.example.vision.CalibrationTargetSample
+import com.example.vision.EyeCalibrationMatrix
+import com.example.vision.FaceGazeAnalyzer
+import com.example.vision.GazeCalibrationFitter
+import com.example.vision.GazeEngineBus
 import com.example.vision.OverlayStatus
+import kotlinx.coroutines.delay
+import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
@@ -150,6 +177,8 @@ fun GazeScrollApp(
         context.startActivity(intent)
     }
 
+    var showCalibration by remember { mutableStateOf(false) }
+
     GazeScrollScreen(
         uiState = uiState,
         onRequestCamera = { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) },
@@ -158,11 +187,19 @@ fun GazeScrollApp(
         onAngleChanged = viewModel::onAngleSensitivityChanged,
         onScrollDurationChanged = viewModel::onScrollDurationChanged,
         onCooldownChanged = viewModel::onCooldownChanged,
+        onPointerGainChanged = viewModel::onGazePointerGainChanged,
         onWinkActionsChanged = viewModel::onWinkActionsEnabledChanged,
         onSwapEyesChanged = viewModel::onSwapEyesChanged,
         onAdaptiveLearningChanged = viewModel::onAdaptiveLearningChanged,
         onHorizontalScrollChanged = viewModel::onHorizontalScrollChanged,
         onHeatmapOverlayChanged = viewModel::onHeatmapOverlayChanged,
+        onStartCalibration = {
+            if (uiState.permissions.hasCamera) {
+                showCalibration = true
+            } else {
+                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+            }
+        },
         onResetAdaptiveLearning = viewModel::resetAdaptiveProfile,
         onResetDefaults = viewModel::resetDefaults,
         onTogglePause = {
@@ -181,6 +218,17 @@ fun GazeScrollApp(
         },
         onStopBackground = onStopBackgroundService
     )
+
+    if (showCalibration) {
+        EyeMouseCalibrationOverlay(
+            isServiceRunning = uiState.telemetry.isServiceRunning,
+            onCancel = { showCalibration = false },
+            onCalibrationComplete = { matrix ->
+                viewModel.saveEyeCalibration(matrix)
+                showCalibration = false
+            }
+        )
+    }
 }
 
 @Composable
@@ -192,11 +240,13 @@ fun GazeScrollScreen(
     onAngleChanged: (Float) -> Unit,
     onScrollDurationChanged: (Long) -> Unit,
     onCooldownChanged: (Long) -> Unit,
+    onPointerGainChanged: (Float) -> Unit,
     onWinkActionsChanged: (Boolean) -> Unit,
     onSwapEyesChanged: (Boolean) -> Unit,
     onAdaptiveLearningChanged: (Boolean) -> Unit,
     onHorizontalScrollChanged: (Boolean) -> Unit,
     onHeatmapOverlayChanged: (Boolean) -> Unit,
+    onStartCalibration: () -> Unit,
     onResetAdaptiveLearning: () -> Unit,
     onResetDefaults: () -> Unit,
     onTogglePause: () -> Unit,
@@ -232,7 +282,10 @@ fun GazeScrollScreen(
             ) {
                 MinimalHeader(uiState = uiState)
 
-                HorizonCard(uiState = uiState)
+                HorizonCard(
+                    uiState = uiState,
+                    onStartCalibration = onStartCalibration
+                )
 
                 ContextSignalsCard(uiState = uiState)
 
@@ -249,6 +302,7 @@ fun GazeScrollScreen(
                     onAngleChanged = onAngleChanged,
                     onScrollDurationChanged = onScrollDurationChanged,
                     onCooldownChanged = onCooldownChanged,
+                    onPointerGainChanged = onPointerGainChanged,
                     onWinkActionsChanged = onWinkActionsChanged,
                     onSwapEyesChanged = onSwapEyesChanged,
                     onAdaptiveLearningChanged = onAdaptiveLearningChanged,
@@ -304,7 +358,10 @@ private fun MinimalHeader(uiState: GazeMainUiState) {
 }
 
 @Composable
-private fun HorizonCard(uiState: GazeMainUiState) {
+private fun HorizonCard(
+    uiState: GazeMainUiState,
+    onStartCalibration: () -> Unit
+) {
     val telemetry = uiState.telemetry
     val statusColor by animateColorAsState(
         targetValue = when {
@@ -324,7 +381,13 @@ private fun HorizonCard(uiState: GazeMainUiState) {
 
     val statusText = when {
         !telemetry.isServiceRunning -> "Pronto • toque em Iniciar"
-        telemetry.overlayStatus == OverlayStatus.ACTIVE_FACE -> "Monitorando rosto e mapa de calor"
+        telemetry.overlayStatus == OverlayStatus.ACTIVE_FACE -> {
+            if (telemetry.cameraSignals.irisTrackingActive) {
+                "Rastreamento ocular ativo (íris + cabeça)"
+            } else {
+                "Monitorando rosto e mapa de calor"
+            }
+        }
         telemetry.overlayStatus == OverlayStatus.SCROLL_UP_TRIGGERED -> "Rolou para cima ↑"
         telemetry.overlayStatus == OverlayStatus.SCROLL_DOWN_TRIGGERED -> "Rolou para baixo ↓"
         telemetry.overlayStatus == OverlayStatus.SCROLL_LEFT_TRIGGERED -> "Rolou para esquerda ←"
@@ -369,7 +432,13 @@ private fun HorizonCard(uiState: GazeMainUiState) {
 
                 Text(
                     text = if (telemetry.isServiceRunning) {
-                        "X ${String.format("%+.0f", telemetry.deltaYawDeg)}° • Y ${String.format("%+.0f", telemetry.deltaPitchDeg)}°"
+                        if (telemetry.cameraSignals.irisTrackingActive) {
+                            "Íris ${(telemetry.cameraSignals.irisConfidence * 100).roundToInt()}%"
+                        } else {
+                            "X ${String.format("%+.0f", telemetry.deltaYawDeg)}° • Y ${String.format("%+.0f", telemetry.deltaPitchDeg)}°"
+                        }
+                    } else if (uiState.adaptiveProfile.isEyeMouseCalibrated) {
+                        "Calibrado ✓"
                     } else {
                         "Base 2s"
                     },
@@ -385,6 +454,23 @@ private fun HorizonCard(uiState: GazeMainUiState) {
                 thresholdDeg = uiState.settings.angleSensitivityDeg,
                 accentColor = statusColor
             )
+
+            OutlinedButton(
+                onClick = onStartCalibration,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("calibrate_eye_mouse_button"),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MyLocation,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(stringResource(R.string.btn_calibrate_eye_mouse))
+            }
         }
     }
 }
@@ -753,6 +839,7 @@ private fun CalibrationCard(
     onAngleChanged: (Float) -> Unit,
     onScrollDurationChanged: (Long) -> Unit,
     onCooldownChanged: (Long) -> Unit,
+    onPointerGainChanged: (Float) -> Unit,
     onWinkActionsChanged: (Boolean) -> Unit,
     onSwapEyesChanged: (Boolean) -> Unit,
     onAdaptiveLearningChanged: (Boolean) -> Unit,
@@ -871,6 +958,17 @@ private fun CalibrationCard(
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
 
             MinimalSlider(
+                label = stringResource(R.string.slider_pointer_gain_title),
+                valueLabel = "${String.format("%.2f", settings.gazePointerGain)}×",
+                value = settings.gazePointerGain,
+                valueRange = GazeSettings.MIN_POINTER_GAIN..GazeSettings.MAX_POINTER_GAIN,
+                testTag = "slider_pointer_gain",
+                onValueChange = onPointerGainChanged
+            )
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
+
+            MinimalSlider(
                 label = stringResource(R.string.slider_angle_title),
                 valueLabel = "${String.format("%.1f", settings.angleSensitivityDeg)}°",
                 value = settings.angleSensitivityDeg,
@@ -902,6 +1000,194 @@ private fun CalibrationCard(
                 testTag = "slider_gesture_cooldown",
                 onValueChange = { onCooldownChanged(it.roundToInt().toLong()) }
             )
+        }
+    }
+}
+
+@Composable
+private fun EyeMouseCalibrationOverlay(
+    isServiceRunning: Boolean,
+    onCancel: () -> Unit,
+    onCalibrationComplete: (EyeCalibrationMatrix) -> Unit
+) {
+    BackHandler { onCancel() }
+
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val telemetry by GazeEngineBus.telemetry.collectAsStateWithLifecycle()
+
+    val targets = remember {
+        listOf(
+            0.50f to 0.50f,
+            0.16f to 0.18f,
+            0.84f to 0.18f,
+            0.16f to 0.80f,
+            0.84f to 0.80f
+        )
+    }
+
+    var currentIndex by remember { mutableIntStateOf(0) }
+    var progressRatio by remember { mutableStateOf(0f) }
+    val collectedSamples = remember { mutableStateListOf<CalibrationTargetSample>() }
+
+    // Bind a temporary CameraX analyzer if background service isn't already running
+    if (!isServiceRunning) {
+        DisposableEffect(lifecycleOwner) {
+            val executor = Executors.newSingleThreadExecutor()
+            val analyzer = FaceGazeAnalyzer(
+                onScrollGestureDetected = {},
+                onWinkDetected = { _, _, _ -> }
+            )
+            var provider: ProcessCameraProvider? = null
+            val future = ProcessCameraProvider.getInstance(context)
+            future.addListener({
+                runCatching {
+                    val camProvider = future.get()
+                    provider = camProvider
+                    val selector = ResolutionSelector.Builder()
+                        .setResolutionStrategy(
+                            ResolutionStrategy(
+                                Size(640, 480),
+                                ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                            )
+                        )
+                        .build()
+                    val analysis = ImageAnalysis.Builder()
+                        .setResolutionSelector(selector)
+                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        .build()
+                        .apply { setAnalyzer(executor, analyzer) }
+                    camProvider.unbindAll()
+                    camProvider.bindToLifecycle(
+                        lifecycleOwner,
+                        CameraSelector.DEFAULT_FRONT_CAMERA,
+                        analysis
+                    )
+                }
+            }, ContextCompat.getMainExecutor(context))
+
+            onDispose {
+                runCatching { provider?.unbindAll() }
+                runCatching { analyzer.close() }
+                runCatching { executor.shutdown() }
+            }
+        }
+    }
+
+    LaunchedEffect(currentIndex) {
+        if (currentIndex >= targets.size) return@LaunchedEffect
+        progressRatio = 0f
+        // Let eyes saccade to the new dot before sampling
+        delay(420L)
+
+        val (tx, ty) = targets[currentIndex]
+        val xs = mutableListOf<Float>()
+        val ys = mutableListOf<Float>()
+        val steps = 16
+        for (i in 1..steps) {
+            delay(55L)
+            progressRatio = i / steps.toFloat()
+            val cam = GazeEngineBus.telemetry.value.cameraSignals
+            xs.add(cam.rawGazeFeatureX)
+            ys.add(cam.rawGazeFeatureY)
+        }
+
+        val meanX = if (xs.isNotEmpty()) xs.average().toFloat() else 0f
+        val meanY = if (ys.isNotEmpty()) ys.average().toFloat() else 0f
+        collectedSamples.add(
+            CalibrationTargetSample(
+                targetNormX = tx,
+                targetNormY = ty,
+                rawFeatureX = meanX,
+                rawFeatureY = meanY
+            )
+        )
+
+        if (currentIndex + 1 < targets.size) {
+            currentIndex++
+        } else {
+            val matrix = GazeCalibrationFitter.fit(collectedSamples.toList())
+                ?: EyeCalibrationMatrix(isCalibrated = true)
+            onCalibrationComplete(matrix)
+        }
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background.copy(alpha = 0.96f)
+    ) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val widthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+            val heightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+            val (targetX, targetY) = targets[currentIndex.coerceIn(0, targets.lastIndex)]
+
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Ponto ${currentIndex + 1} de ${targets.size}",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = stringResource(R.string.calibration_instruction),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    text = if (telemetry.cameraSignals.irisTrackingActive) {
+                        "Íris detectada (${(telemetry.cameraSignals.irisConfidence * 100).roundToInt()}%)"
+                    } else {
+                        "Centralize o rosto na câmera frontal…"
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.secondary
+                )
+            }
+
+            // Live target dot
+            val dotSize = 48.dp
+            Box(
+                modifier = Modifier
+                    .offset {
+                        IntOffset(
+                            x = (targetX * widthPx - 24.dp.toPx()).roundToInt(),
+                            y = (targetY * heightPx - 24.dp.toPx()).roundToInt()
+                        )
+                    }
+                    .size(dotSize),
+                contentAlignment = Alignment.Center
+            ) {
+                val primaryColor = MaterialTheme.colorScheme.primary
+                val trackColor = MaterialTheme.colorScheme.outline
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    drawCircle(color = trackColor, style = Stroke(width = 6f))
+                    drawArc(
+                        color = primaryColor,
+                        startAngle = -90f,
+                        sweepAngle = 360f * progressRatio,
+                        useCenter = false,
+                        style = Stroke(width = 8f, cap = StrokeCap.Round)
+                    )
+                    drawCircle(color = primaryColor, radius = 14f)
+                }
+            }
+
+            TextButton(
+                onClick = onCancel,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 24.dp)
+                    .testTag("cancel_calibration_button")
+            ) {
+                Text(stringResource(R.string.calibration_cancel))
+            }
         }
     }
 }

@@ -66,7 +66,11 @@ data class CameraImageSignals(
     val faceDistanceScore: Float = 0.35f,
     val headRollDeg: Float = 0f,
     val angularVelocityDegPerSec: Float = 0f,
-    val intentConfidence: Float = 0f
+    val intentConfidence: Float = 0f,
+    val irisTrackingActive: Boolean = false,
+    val irisConfidence: Float = 0f,
+    val rawGazeFeatureX: Float = 0f,
+    val rawGazeFeatureY: Float = 0f
 )
 
 data class WifiContextSnapshot(

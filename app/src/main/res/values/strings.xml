@@ -43,6 +43,7 @@
     <string name="slider_angle_title">Sensibilidade</string>
     <string name="slider_scroll_speed_title">Velocidade do scroll</string>
     <string name="slider_cooldown_title">Intervalo entre gestos</string>
+    <string name="slider_pointer_gain_title">Alcance do mouse ocular</string>
     <string name="toggle_horizontal_title">Rolagem lateral (Esq/Dir)</string>
     <string name="toggle_horizontal_desc">Olhar para os lados desliza páginas e carrosséis.</string>
     <string name="toggle_heatmap_title">Mapa de calor transparente</string>
@@ -51,8 +52,11 @@
     <string name="toggle_wink_desc">Olho direito curte vídeos ou clica; esquerdo fecha anúncios ou clica no ponto.</string>
     <string name="toggle_swap_eyes_title">Inverter olho esquerdo/direito</string>
     <string name="toggle_adaptive_title">IA local por correções e sinais</string>
-    <string name="toggle_adaptive_desc">Funde câmera, postura, Wi-Fi e correções manuais para prever intenção.</string>
+    <string name="toggle_adaptive_desc">Funde câmera, íris, postura, Wi-Fi e correções manuais para prever intenção.</string>
     <string name="btn_reset_learning">Zerar aprendizado</string>
+    <string name="btn_calibrate_eye_mouse">Calibrar mouse ocular (5 pontos)</string>
+    <string name="calibration_instruction">Olhe diretamente para cada ponto azul sem mexer muito a cabeça…</string>
+    <string name="calibration_cancel">Cancelar</string>
 
     <string name="context_card_title">Fusão Local de Sinais</string>
     <string name="permissions_required_hint">Libere as 3 permissões acima para iniciar.</string>
