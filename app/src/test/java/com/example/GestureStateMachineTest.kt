@@ -21,7 +21,7 @@ class GestureStateMachineTest {
         assertNull(sm.evaluate(100L, 0.2f, 0.9f).triggeredScroll)
 
         val trigger = sm.evaluate(200L, 10.5f, 0.9f)
-        assertEquals(GestureState.TRIGGER_SCROLL_UP, trigger.state)
+        assertEquals(GestureState.TRIGGERED, trigger.state)
         assertEquals(ScrollDirection.UP, trigger.triggeredScroll)
         assertEquals(OverlayStatus.SCROLL_UP_TRIGGERED, trigger.overlayStatus)
     }
@@ -35,9 +35,47 @@ class GestureStateMachineTest {
 
         sm.evaluate(0L, 0f, 0.9f)
         val trigger = sm.evaluate(150L, -10.5f, 0.9f)
-        assertEquals(GestureState.TRIGGER_SCROLL_DOWN, trigger.state)
+        assertEquals(GestureState.TRIGGERED, trigger.state)
         assertEquals(ScrollDirection.DOWN, trigger.triggeredScroll)
         assertEquals(OverlayStatus.SCROLL_DOWN_TRIGGERED, trigger.overlayStatus)
+    }
+
+    @Test
+    fun `horizontal look left and right trigger LEFT and RIGHT scroll directions`() {
+        val sm = GestureStateMachine().apply {
+            angleThresholdDeg = 8.5f
+            cooldownMs = 900L
+            horizontalEnabled = true
+        }
+
+        sm.evaluate(0L, 0f, 0f, 0.9f)
+        val leftTrigger = sm.evaluate(150L, 0f, 12.0f, 0.9f)
+        assertEquals(GestureState.TRIGGERED, leftTrigger.state)
+        assertEquals(ScrollDirection.LEFT, leftTrigger.triggeredScroll)
+        assertEquals(OverlayStatus.SCROLL_LEFT_TRIGGERED, leftTrigger.overlayStatus)
+
+        // Return to neutral after cooldown
+        sm.evaluate(1150L, 0f, 0f, 0.9f)
+        assertEquals(GestureState.IDLE, sm.state)
+
+        val rightTrigger = sm.evaluate(1300L, 0f, -12.0f, 0.9f)
+        assertEquals(GestureState.TRIGGERED, rightTrigger.state)
+        assertEquals(ScrollDirection.RIGHT, rightTrigger.triggeredScroll)
+        assertEquals(OverlayStatus.SCROLL_RIGHT_TRIGGERED, rightTrigger.overlayStatus)
+    }
+
+    @Test
+    fun `disabling horizontal scroll ignores yaw excursions`() {
+        val sm = GestureStateMachine().apply {
+            angleThresholdDeg = 8.5f
+            cooldownMs = 900L
+            horizontalEnabled = false
+        }
+
+        sm.evaluate(0L, 0f, 0f, 0.9f)
+        val result = sm.evaluate(150L, 0f, 18.0f, 0.9f)
+        assertNull(result.triggeredScroll)
+        assertEquals(GestureState.IDLE, result.state)
     }
 
     @Test

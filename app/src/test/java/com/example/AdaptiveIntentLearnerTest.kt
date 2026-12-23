@@ -68,4 +68,34 @@ class AdaptiveIntentLearnerTest {
         assertTrue(learner.profile.leftOpenBaseline < 0.80f)
         assertTrue(learner.effectiveLeftOpenThreshold() < 0.56f)
     }
+
+    @Test
+    fun `immediate horizontal reverse scroll raises leftThresholdDeg`() {
+        val learner = AdaptiveIntentLearner()
+        val initialLeft = learner.profile.leftThresholdDeg
+
+        learner.onScrollTriggered(1000L, ScrollDirection.LEFT, 11.5f)
+        val corrected = learner.onScrollTriggered(1900L, ScrollDirection.RIGHT, -12.0f)
+
+        assertTrue(corrected)
+        assertTrue(learner.profile.leftThresholdDeg > initialLeft)
+        assertEquals(1, learner.profile.correctionCount)
+    }
+
+    @Test
+    fun `heatmap snap adjustment learns user screen gaze bias`() {
+        val learner = AdaptiveIntentLearner()
+
+        val updated = learner.onHeatmapSnapAdjustment(
+            rawGazeNormX = 0.42f,
+            rawGazeNormY = 0.55f,
+            snappedNormX = 0.52f,
+            snappedNormY = 0.45f
+        )
+
+        assertTrue(updated)
+        assertTrue(learner.profile.gazeBiasNormX > 0f)
+        assertTrue(learner.profile.gazeBiasNormY < 0f)
+        assertEquals(1, learner.profile.confirmedGesturesCount)
+    }
 }

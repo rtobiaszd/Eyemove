@@ -161,6 +161,8 @@ fun GazeScrollApp(
         onWinkActionsChanged = viewModel::onWinkActionsEnabledChanged,
         onSwapEyesChanged = viewModel::onSwapEyesChanged,
         onAdaptiveLearningChanged = viewModel::onAdaptiveLearningChanged,
+        onHorizontalScrollChanged = viewModel::onHorizontalScrollChanged,
+        onHeatmapOverlayChanged = viewModel::onHeatmapOverlayChanged,
         onResetAdaptiveLearning = viewModel::resetAdaptiveProfile,
         onResetDefaults = viewModel::resetDefaults,
         onTogglePause = {
@@ -193,6 +195,8 @@ fun GazeScrollScreen(
     onWinkActionsChanged: (Boolean) -> Unit,
     onSwapEyesChanged: (Boolean) -> Unit,
     onAdaptiveLearningChanged: (Boolean) -> Unit,
+    onHorizontalScrollChanged: (Boolean) -> Unit,
+    onHeatmapOverlayChanged: (Boolean) -> Unit,
     onResetAdaptiveLearning: () -> Unit,
     onResetDefaults: () -> Unit,
     onTogglePause: () -> Unit,
@@ -246,6 +250,8 @@ fun GazeScrollScreen(
                     onWinkActionsChanged = onWinkActionsChanged,
                     onSwapEyesChanged = onSwapEyesChanged,
                     onAdaptiveLearningChanged = onAdaptiveLearningChanged,
+                    onHorizontalScrollChanged = onHorizontalScrollChanged,
+                    onHeatmapOverlayChanged = onHeatmapOverlayChanged,
                     onResetAdaptiveLearning = onResetAdaptiveLearning,
                     onResetDefaults = onResetDefaults
                 )
@@ -305,7 +311,9 @@ private fun HorizonCard(uiState: GazeMainUiState) {
             telemetry.overlayStatus == OverlayStatus.RIGHT_WINK_TRIGGERED -> MaterialTheme.colorScheme.tertiary
             telemetry.overlayStatus == OverlayStatus.LEFT_WINK_TRIGGERED -> MaterialTheme.colorScheme.primary
             telemetry.overlayStatus == OverlayStatus.SCROLL_UP_TRIGGERED ||
-                telemetry.overlayStatus == OverlayStatus.SCROLL_DOWN_TRIGGERED -> MaterialTheme.colorScheme.primary
+                telemetry.overlayStatus == OverlayStatus.SCROLL_DOWN_TRIGGERED ||
+                telemetry.overlayStatus == OverlayStatus.SCROLL_LEFT_TRIGGERED ||
+                telemetry.overlayStatus == OverlayStatus.SCROLL_RIGHT_TRIGGERED -> MaterialTheme.colorScheme.primary
             else -> MaterialTheme.colorScheme.onSurfaceVariant
         },
         animationSpec = spring(),
@@ -314,11 +322,13 @@ private fun HorizonCard(uiState: GazeMainUiState) {
 
     val statusText = when {
         !telemetry.isServiceRunning -> "Pronto • toque em Iniciar"
-        telemetry.overlayStatus == OverlayStatus.ACTIVE_FACE -> "Monitorando rosto"
+        telemetry.overlayStatus == OverlayStatus.ACTIVE_FACE -> "Monitorando rosto e mapa de calor"
         telemetry.overlayStatus == OverlayStatus.SCROLL_UP_TRIGGERED -> "Rolou para cima ↑"
         telemetry.overlayStatus == OverlayStatus.SCROLL_DOWN_TRIGGERED -> "Rolou para baixo ↓"
-        telemetry.overlayStatus == OverlayStatus.RIGHT_WINK_TRIGGERED -> "Piscada direita • Curtir / Fechar"
-        telemetry.overlayStatus == OverlayStatus.LEFT_WINK_TRIGGERED -> "Piscada esquerda • Enviar / Fechar"
+        telemetry.overlayStatus == OverlayStatus.SCROLL_LEFT_TRIGGERED -> "Rolou para esquerda ←"
+        telemetry.overlayStatus == OverlayStatus.SCROLL_RIGHT_TRIGGERED -> "Rolou para direita →"
+        telemetry.overlayStatus == OverlayStatus.RIGHT_WINK_TRIGGERED -> "Piscada direita • Clique executado"
+        telemetry.overlayStatus == OverlayStatus.LEFT_WINK_TRIGGERED -> "Piscada esquerda • Clique executado"
         telemetry.overlayStatus == OverlayStatus.PAUSED -> "Pausado"
         else -> "Posicione o rosto na câmera…"
     }
@@ -357,7 +367,7 @@ private fun HorizonCard(uiState: GazeMainUiState) {
 
                 Text(
                     text = if (telemetry.isServiceRunning) {
-                        "${String.format("%+.1f", telemetry.deltaPitchDeg)}°"
+                        "X ${String.format("%+.0f", telemetry.deltaYawDeg)}° • Y ${String.format("%+.0f", telemetry.deltaPitchDeg)}°"
                     } else {
                         "Base 2s"
                     },
@@ -369,6 +379,7 @@ private fun HorizonCard(uiState: GazeMainUiState) {
             MinimalHorizonGauge(
                 isServiceRunning = telemetry.isServiceRunning,
                 deltaPitchDeg = telemetry.deltaPitchDeg,
+                deltaYawDeg = telemetry.deltaYawDeg,
                 thresholdDeg = uiState.settings.angleSensitivityDeg,
                 accentColor = statusColor
             )
@@ -380,6 +391,7 @@ private fun HorizonCard(uiState: GazeMainUiState) {
 private fun MinimalHorizonGauge(
     isServiceRunning: Boolean,
     deltaPitchDeg: Float,
+    deltaYawDeg: Float,
     thresholdDeg: Float,
     accentColor: Color
 ) {
@@ -401,64 +413,78 @@ private fun MinimalHorizonGauge(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(40.dp)
+            .height(52.dp)
             .clip(MaterialTheme.shapes.small)
             .background(trackColor)
-            .padding(horizontal = 14.dp)
+            .padding(horizontal = 14.dp, vertical = 6.dp)
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val midY = size.height / 2f
             val leftX = 8f
             val rightX = size.width - 8f
-            val span = (rightX - leftX).coerceAtLeast(1f)
-            val centerX = leftX + span * 0.5f
+            val spanX = (rightX - leftX).coerceAtLeast(1f)
+            val centerX = leftX + spanX * 0.5f
 
             drawLine(
                 color = lineColor,
                 start = Offset(leftX, midY),
                 end = Offset(rightX, midY),
-                strokeWidth = 3f,
+                strokeWidth = 2.5f,
+                cap = StrokeCap.Round
+            )
+            drawLine(
+                color = lineColor,
+                start = Offset(centerX, 4f),
+                end = Offset(centerX, size.height - 4f),
+                strokeWidth = 2.5f,
                 cap = StrokeCap.Round
             )
 
-            val thresholdOffset = span * 0.32f
+            val thresholdOffset = spanX * 0.32f
             drawLine(
                 color = markerColor,
-                start = Offset(centerX - thresholdOffset, midY - 10f),
-                end = Offset(centerX - thresholdOffset, midY + 10f),
+                start = Offset(centerX - thresholdOffset, midY - 9f),
+                end = Offset(centerX - thresholdOffset, midY + 9f),
                 strokeWidth = 2.5f,
                 cap = StrokeCap.Round
             )
             drawLine(
                 color = markerColor,
-                start = Offset(centerX + thresholdOffset, midY - 10f),
-                end = Offset(centerX + thresholdOffset, midY + 10f),
+                start = Offset(centerX + thresholdOffset, midY - 9f),
+                end = Offset(centerX + thresholdOffset, midY + 9f),
                 strokeWidth = 2.5f,
                 cap = StrokeCap.Round
             )
 
-            val normalized = if (isServiceRunning) {
-                (deltaPitchDeg / (thresholdDeg * 1.45f)).coerceIn(-1f, 1f)
+            val normX = if (isServiceRunning) {
+                (-deltaYawDeg / (thresholdDeg * 1.6f)).coerceIn(-1f, 1f)
             } else {
                 idleSweep
             }
-            val indicatorX = centerX + normalized * (span * 0.45f)
+            val normY = if (isServiceRunning) {
+                (-deltaPitchDeg / (thresholdDeg * 1.45f)).coerceIn(-1f, 1f)
+            } else {
+                0f
+            }
+
+            val indicatorX = centerX + normX * (spanX * 0.45f)
+            val indicatorY = midY + normY * (size.height * 0.36f)
 
             drawCircle(
                 color = accentColor.copy(alpha = 0.18f),
                 radius = 14f,
-                center = Offset(indicatorX, midY)
+                center = Offset(indicatorX, indicatorY)
             )
             drawCircle(
                 color = accentColor,
                 radius = 6.5f,
-                center = Offset(indicatorX, midY),
+                center = Offset(indicatorX, indicatorY),
                 style = Stroke(width = 3.5f)
             )
             drawCircle(
                 color = accentColor,
                 radius = 3.5f,
-                center = Offset(indicatorX, midY)
+                center = Offset(indicatorX, indicatorY)
             )
         }
     }
@@ -609,6 +635,8 @@ private fun CalibrationCard(
     onWinkActionsChanged: (Boolean) -> Unit,
     onSwapEyesChanged: (Boolean) -> Unit,
     onAdaptiveLearningChanged: (Boolean) -> Unit,
+    onHorizontalScrollChanged: (Boolean) -> Unit,
+    onHeatmapOverlayChanged: (Boolean) -> Unit,
     onResetAdaptiveLearning: () -> Unit,
     onResetDefaults: () -> Unit
 ) {
@@ -640,37 +668,20 @@ private fun CalibrationCard(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                    Text(
-                        text = stringResource(R.string.toggle_adaptive_title),
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    val summary = if (adaptiveProfile.totalSamples > 0) {
-                        "↑${String.format("%.1f", adaptiveProfile.upThresholdDeg)}° " +
-                            "↓${String.format("%.1f", adaptiveProfile.downThresholdDeg)}° • " +
-                            "${adaptiveProfile.totalSamples} amostras locais"
-                    } else {
-                        stringResource(R.string.toggle_adaptive_desc)
-                    }
-                    Text(
-                        text = summary,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Switch(
-                    checked = settings.adaptiveLearningEnabled,
-                    onCheckedChange = onAdaptiveLearningChanged,
-                    modifier = Modifier.testTag("switch_adaptive_learning")
-                )
-            }
+            MinimalToggleRow(
+                title = stringResource(R.string.toggle_adaptive_title),
+                subtitle = if (adaptiveProfile.totalSamples > 0) {
+                    "↑${String.format("%.1f", adaptiveProfile.upThresholdDeg)}° " +
+                        "↓${String.format("%.1f", adaptiveProfile.downThresholdDeg)}° " +
+                        "↔${String.format("%.1f", (adaptiveProfile.leftThresholdDeg + adaptiveProfile.rightThresholdDeg) * 0.5f)}° • " +
+                        "${adaptiveProfile.totalSamples} amostras"
+                } else {
+                    stringResource(R.string.toggle_adaptive_desc)
+                },
+                checked = settings.adaptiveLearningEnabled,
+                testTag = "switch_adaptive_learning",
+                onCheckedChange = onAdaptiveLearningChanged
+            )
 
             if (adaptiveProfile.totalSamples > 0) {
                 Row(
@@ -688,30 +699,33 @@ private fun CalibrationCard(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                    Text(
-                        text = stringResource(R.string.toggle_wink_title),
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = stringResource(R.string.toggle_wink_desc),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Switch(
-                    checked = settings.winkActionsEnabled,
-                    onCheckedChange = onWinkActionsChanged,
-                    modifier = Modifier.testTag("switch_wink_actions")
-                )
-            }
+            MinimalToggleRow(
+                title = stringResource(R.string.toggle_horizontal_title),
+                subtitle = stringResource(R.string.toggle_horizontal_desc),
+                checked = settings.horizontalScrollEnabled,
+                testTag = "switch_horizontal_scroll",
+                onCheckedChange = onHorizontalScrollChanged
+            )
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
+
+            MinimalToggleRow(
+                title = stringResource(R.string.toggle_heatmap_title),
+                subtitle = stringResource(R.string.toggle_heatmap_desc),
+                checked = settings.heatmapOverlayEnabled,
+                testTag = "switch_heatmap_overlay",
+                onCheckedChange = onHeatmapOverlayChanged
+            )
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
+
+            MinimalToggleRow(
+                title = stringResource(R.string.toggle_wink_title),
+                subtitle = stringResource(R.string.toggle_wink_desc),
+                checked = settings.winkActionsEnabled,
+                testTag = "switch_wink_actions",
+                onCheckedChange = onWinkActionsChanged
+            )
 
             if (settings.winkActionsEnabled) {
                 Row(
@@ -768,6 +782,44 @@ private fun CalibrationCard(
                 onValueChange = { onCooldownChanged(it.roundToInt().toLong()) }
             )
         }
+    }
+}
+
+@Composable
+private fun MinimalToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    testTag: String,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier.testTag(testTag)
+        )
     }
 }
 

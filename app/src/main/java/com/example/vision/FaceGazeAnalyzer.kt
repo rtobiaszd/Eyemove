@@ -16,8 +16,7 @@ import kotlin.math.abs
 
 enum class GestureState {
     IDLE,
-    TRIGGER_SCROLL_UP,
-    TRIGGER_SCROLL_DOWN,
+    TRIGGERED,
     COOLDOWN_RETURN
 }
 
@@ -26,7 +25,9 @@ data class GestureEvaluation(
     val overlayStatus: OverlayStatus,
     val triggeredScroll: ScrollDirection?,
     val baselinePitchDeg: Float,
-    val deltaPitchDeg: Float
+    val deltaPitchDeg: Float,
+    val baselineYawDeg: Float = 0f,
+    val deltaYawDeg: Float = 0f
 )
 
 data class WinkDetectionResult(
@@ -35,10 +36,6 @@ data class WinkDetectionResult(
     val holdDurationMs: Long
 )
 
-/**
- * Pure detector for unilateral eye winks (distinguishing intentional single-eye winks
- * from natural two-eye blinks) with adaptive per-eye thresholds.
- */
 class WinkDetector(
     private val reopenThreshold: Float = 0.50f,
     private val cooldownMs: Long = 1200L
@@ -91,7 +88,6 @@ class WinkDetector(
             awaitingLeftReopen = false
         }
 
-        // Reject simultaneous blink (both eyes closed)
         if (effectiveLeft < 0.38f && effectiveRight < 0.38f) {
             rightWinkStartMs = null
             leftWinkStartMs = null
@@ -100,7 +96,6 @@ class WinkDetector(
 
         val inCooldown = (timestampMs - lastTriggerMs) < cooldownMs
 
-        // Right eye closed, left eye clearly open
         val isRightWink = effectiveRight <= closedThreshold && effectiveLeft >= reqLeftOpen
         if (isRightWink && !awaitingRightReopen && !inCooldown) {
             val start = rightWinkStartMs ?: timestampMs.also { rightWinkStartMs = it }
@@ -120,7 +115,6 @@ class WinkDetector(
             rightWinkStartMs = null
         }
 
-        // Left eye closed, right eye clearly open
         val isLeftWink = effectiveLeft <= closedThreshold && effectiveRight >= reqRightOpen
         if (isLeftWink && !awaitingLeftReopen && !inCooldown) {
             val start = leftWinkStartMs ?: timestampMs.also { leftWinkStartMs = it }
@@ -145,16 +139,16 @@ class WinkDetector(
 }
 
 /**
- * Finite-state machine for single-gesture vertical head/gaze scrolling with
- * independent directional thresholds and near-miss tracking for local adaptation.
+ * 4-way finite-state machine for single-gesture vertical (UP/DOWN) and horizontal (LEFT/RIGHT)
+ * head/gaze scrolling with dynamic 2-second rolling baselines and near-miss tracking.
  */
 class GestureStateMachine(
     private val baselineWindowMs: Long = 2000L,
     private val triggerFeedbackDurationMs: Long = 600L
 ) {
-    private data class PitchSample(val timestampMs: Long, val pitchDeg: Float)
+    private data class AngleSample(val timestampMs: Long, val pitchDeg: Float, val yawDeg: Float)
 
-    private val baselineSamples = ArrayDeque<PitchSample>()
+    private val baselineSamples = ArrayDeque<AngleSample>()
 
     var state: GestureState = GestureState.IDLE
         private set
@@ -164,18 +158,25 @@ class GestureStateMachine(
             field = value
             upThresholdDeg = value
             downThresholdDeg = value
+            val horiz = (value + 2.5f).coerceIn(GazeSettings.MIN_ANGLE_DEG, GazeSettings.MAX_ANGLE_DEG)
+            leftThresholdDeg = horiz
+            rightThresholdDeg = horiz
         }
 
     var upThresholdDeg: Float = GazeSettings.DEFAULT_ANGLE_SENSITIVITY_DEG
     var downThresholdDeg: Float = GazeSettings.DEFAULT_ANGLE_SENSITIVITY_DEG
+    var leftThresholdDeg: Float = GazeSettings.DEFAULT_HORIZONTAL_SENSITIVITY_DEG
+    var rightThresholdDeg: Float = GazeSettings.DEFAULT_HORIZONTAL_SENSITIVITY_DEG
+    var horizontalEnabled: Boolean = true
     var cooldownMs: Long = GazeSettings.DEFAULT_COOLDOWN_MS
 
     private var lastTriggerMs: Long = -10_000L
     private var lastTriggeredDirection: ScrollDirection? = null
     private var lastEvaluatedPitch: Float? = null
-    private var currentBaselineDeg: Float = 0f
+    private var lastEvaluatedYaw: Float? = null
+    private var currentPitchBaselineDeg: Float = 0f
+    private var currentYawBaselineDeg: Float = 0f
 
-    // Sub-threshold excursion tracking for near-miss intent learning
     private var excursionDirection: ScrollDirection? = null
     private var excursionPeakAbsDeg: Float = 0f
     private var excursionStartMs: Long = 0L
@@ -188,7 +189,9 @@ class GestureStateMachine(
         lastTriggerMs = -10_000L
         lastTriggeredDirection = null
         lastEvaluatedPitch = null
-        currentBaselineDeg = 0f
+        lastEvaluatedYaw = null
+        currentPitchBaselineDeg = 0f
+        currentYawBaselineDeg = 0f
         excursionDirection = null
         excursionPeakAbsDeg = 0f
     }
@@ -197,73 +200,115 @@ class GestureStateMachine(
         timestampMs: Long,
         combinedPitchDeg: Float,
         eyesOpenAvg: Float
+    ): GestureEvaluation = evaluate(
+        timestampMs = timestampMs,
+        combinedPitchDeg = combinedPitchDeg,
+        combinedYawDeg = 0f,
+        eyesOpenAvg = eyesOpenAvg
+    )
+
+    fun evaluate(
+        timestampMs: Long,
+        combinedPitchDeg: Float,
+        combinedYawDeg: Float,
+        eyesOpenAvg: Float
     ): GestureEvaluation {
         if (eyesOpenAvg in 0f..0.15f) {
             return GestureEvaluation(
                 state = state,
                 overlayStatus = statusForState(timestampMs),
                 triggeredScroll = null,
-                baselinePitchDeg = currentBaselineDeg,
-                deltaPitchDeg = combinedPitchDeg - currentBaselineDeg
+                baselinePitchDeg = currentPitchBaselineDeg,
+                deltaPitchDeg = combinedPitchDeg - currentPitchBaselineDeg,
+                baselineYawDeg = currentYawBaselineDeg,
+                deltaYawDeg = combinedYawDeg - currentYawBaselineDeg
             )
         }
 
         if (baselineSamples.isEmpty()) {
-            baselineSamples.addLast(PitchSample(timestampMs, combinedPitchDeg))
-            currentBaselineDeg = combinedPitchDeg
+            baselineSamples.addLast(AngleSample(timestampMs, combinedPitchDeg, combinedYawDeg))
+            currentPitchBaselineDeg = combinedPitchDeg
+            currentYawBaselineDeg = combinedYawDeg
             lastEvaluatedPitch = combinedPitchDeg
+            lastEvaluatedYaw = combinedYawDeg
         }
 
         val upThresh = upThresholdDeg.coerceAtLeast(3.0f)
         val downThresh = downThresholdDeg.coerceAtLeast(3.0f)
-        val activeThresh = if ((combinedPitchDeg - currentBaselineDeg) >= 0f) upThresh else downThresh
-        val returnBand = activeThresh * 0.50f
-        val delta = combinedPitchDeg - currentBaselineDeg
+        val leftThresh = leftThresholdDeg.coerceAtLeast(3.5f)
+        val rightThresh = rightThresholdDeg.coerceAtLeast(3.5f)
+
+        val deltaPitch = combinedPitchDeg - currentPitchBaselineDeg
+        val deltaYaw = combinedYawDeg - currentYawBaselineDeg
+
+        val activePitchThresh = if (deltaPitch >= 0f) upThresh else downThresh
+        val activeYawThresh = if (deltaYaw >= 0f) leftThresh else rightThresh
+
+        val pitchRatio = abs(deltaPitch) / activePitchThresh
+        val yawRatio = if (horizontalEnabled) abs(deltaYaw) / activeYawThresh else 0f
+
         val inCooldown = (timestampMs - lastTriggerMs) < cooldownMs
         val prevPitch = lastEvaluatedPitch ?: combinedPitchDeg
-        val isSteady = abs(combinedPitchDeg - prevPitch) < 1.8f
+        val prevYaw = lastEvaluatedYaw ?: combinedYawDeg
+        val isSteady = abs(combinedPitchDeg - prevPitch) < 1.8f && abs(combinedYawDeg - prevYaw) < 2.0f
         lastEvaluatedPitch = combinedPitchDeg
+        lastEvaluatedYaw = combinedYawDeg
 
         var triggered: ScrollDirection? = null
 
         when (state) {
-            GestureState.TRIGGER_SCROLL_UP, GestureState.TRIGGER_SCROLL_DOWN -> {
-                state = GestureState.COOLDOWN_RETURN
+            GestureState.TRIGGERED -> {
+                val backToNeutral = abs(deltaPitch) <= activePitchThresh * 0.50f &&
+                    (!horizontalEnabled || abs(deltaYaw) <= activeYawThresh * 0.50f)
+                if (!inCooldown && backToNeutral) {
+                    state = GestureState.IDLE
+                    recordBaselineSample(timestampMs, combinedPitchDeg, combinedYawDeg)
+                } else {
+                    state = GestureState.COOLDOWN_RETURN
+                }
             }
 
             GestureState.IDLE -> {
                 if (!inCooldown) {
-                    if (delta >= upThresh) {
-                        state = GestureState.TRIGGER_SCROLL_UP
+                    if (pitchRatio >= 1.0f || yawRatio >= 1.0f) {
+                        val direction = if (pitchRatio >= yawRatio) {
+                            if (deltaPitch >= 0f) ScrollDirection.UP else ScrollDirection.DOWN
+                        } else {
+                            if (deltaYaw >= 0f) ScrollDirection.LEFT else ScrollDirection.RIGHT
+                        }
+                        state = GestureState.TRIGGERED
                         lastTriggerMs = timestampMs
-                        lastTriggeredDirection = ScrollDirection.UP
-                        triggered = ScrollDirection.UP
-                        excursionDirection = null
-                        excursionPeakAbsDeg = 0f
-                    } else if (delta <= -downThresh) {
-                        state = GestureState.TRIGGER_SCROLL_DOWN
-                        lastTriggerMs = timestampMs
-                        lastTriggeredDirection = ScrollDirection.DOWN
-                        triggered = ScrollDirection.DOWN
+                        lastTriggeredDirection = direction
+                        triggered = direction
                         excursionDirection = null
                         excursionPeakAbsDeg = 0f
                     } else {
-                        trackNearMissExcursion(timestampMs, delta, upThresh, downThresh)
-                        recordBaselineSample(timestampMs, combinedPitchDeg)
+                        trackNearMissExcursion(
+                            timestampMs = timestampMs,
+                            deltaPitch = deltaPitch,
+                            deltaYaw = deltaYaw,
+                            activePitchThresh = activePitchThresh,
+                            activeYawThresh = activeYawThresh
+                        )
+                        recordBaselineSample(timestampMs, combinedPitchDeg, combinedYawDeg)
                     }
-                } else if (isSteady && abs(delta) < activeThresh * 0.7f) {
-                    recordBaselineSample(timestampMs, combinedPitchDeg)
+                } else if (isSteady && pitchRatio < 0.7f && yawRatio < 0.7f) {
+                    recordBaselineSample(timestampMs, combinedPitchDeg, combinedYawDeg)
                 }
             }
 
             GestureState.COOLDOWN_RETURN -> {
                 if (!inCooldown) {
-                    if (abs(delta) <= returnBand) {
+                    val backToNeutral = abs(deltaPitch) <= activePitchThresh * 0.50f &&
+                        (!horizontalEnabled || abs(deltaYaw) <= activeYawThresh * 0.50f)
+                    if (backToNeutral) {
                         state = GestureState.IDLE
-                        recordBaselineSample(timestampMs, combinedPitchDeg)
+                        recordBaselineSample(timestampMs, combinedPitchDeg, combinedYawDeg)
                     } else if (isSteady) {
-                        recordBaselineSample(timestampMs, combinedPitchDeg)
-                        if (abs(combinedPitchDeg - currentBaselineDeg) <= returnBand) {
+                        recordBaselineSample(timestampMs, combinedPitchDeg, combinedYawDeg)
+                        val settled = abs(combinedPitchDeg - currentPitchBaselineDeg) <= activePitchThresh * 0.50f &&
+                            (!horizontalEnabled || abs(combinedYawDeg - currentYawBaselineDeg) <= activeYawThresh * 0.50f)
+                        if (settled) {
                             state = GestureState.IDLE
                         }
                     }
@@ -274,6 +319,8 @@ class GestureStateMachine(
         val overlayStatus = when (triggered) {
             ScrollDirection.UP -> OverlayStatus.SCROLL_UP_TRIGGERED
             ScrollDirection.DOWN -> OverlayStatus.SCROLL_DOWN_TRIGGERED
+            ScrollDirection.LEFT -> OverlayStatus.SCROLL_LEFT_TRIGGERED
+            ScrollDirection.RIGHT -> OverlayStatus.SCROLL_RIGHT_TRIGGERED
             null -> statusForState(timestampMs)
         }
 
@@ -281,20 +328,36 @@ class GestureStateMachine(
             state = state,
             overlayStatus = overlayStatus,
             triggeredScroll = triggered,
-            baselinePitchDeg = currentBaselineDeg,
-            deltaPitchDeg = combinedPitchDeg - currentBaselineDeg
+            baselinePitchDeg = currentPitchBaselineDeg,
+            deltaPitchDeg = combinedPitchDeg - currentPitchBaselineDeg,
+            baselineYawDeg = currentYawBaselineDeg,
+            deltaYawDeg = combinedYawDeg - currentYawBaselineDeg
         )
     }
 
     private fun trackNearMissExcursion(
         timestampMs: Long,
-        delta: Float,
-        upThresh: Float,
-        downThresh: Float
+        deltaPitch: Float,
+        deltaYaw: Float,
+        activePitchThresh: Float,
+        activeYawThresh: Float
     ) {
-        val dir = if (delta >= 0f) ScrollDirection.UP else ScrollDirection.DOWN
-        val thresh = if (dir == ScrollDirection.UP) upThresh else downThresh
-        val absDelta = abs(delta)
+        val pitchRatio = abs(deltaPitch) / activePitchThresh
+        val yawRatio = if (horizontalEnabled) abs(deltaYaw) / activeYawThresh else 0f
+
+        val (dir, absDelta, thresh) = if (pitchRatio >= yawRatio) {
+            Triple(
+                if (deltaPitch >= 0f) ScrollDirection.UP else ScrollDirection.DOWN,
+                abs(deltaPitch),
+                activePitchThresh
+            )
+        } else {
+            Triple(
+                if (deltaYaw >= 0f) ScrollDirection.LEFT else ScrollDirection.RIGHT,
+                abs(deltaYaw),
+                activeYawThresh
+            )
+        }
 
         if (absDelta >= thresh * 0.65f) {
             if (excursionDirection != dir) {
@@ -322,32 +385,37 @@ class GestureStateMachine(
             return when (lastTriggeredDirection) {
                 ScrollDirection.UP -> OverlayStatus.SCROLL_UP_TRIGGERED
                 ScrollDirection.DOWN -> OverlayStatus.SCROLL_DOWN_TRIGGERED
+                ScrollDirection.LEFT -> OverlayStatus.SCROLL_LEFT_TRIGGERED
+                ScrollDirection.RIGHT -> OverlayStatus.SCROLL_RIGHT_TRIGGERED
                 null -> OverlayStatus.ACTIVE_FACE
             }
         }
         return OverlayStatus.ACTIVE_FACE
     }
 
-    private fun recordBaselineSample(timestampMs: Long, pitchDeg: Float) {
-        baselineSamples.addLast(PitchSample(timestampMs, pitchDeg))
+    private fun recordBaselineSample(timestampMs: Long, pitchDeg: Float, yawDeg: Float) {
+        baselineSamples.addLast(AngleSample(timestampMs, pitchDeg, yawDeg))
         while (baselineSamples.isNotEmpty() &&
             (timestampMs - baselineSamples.first().timestampMs) > baselineWindowMs
         ) {
             baselineSamples.removeFirst()
         }
-        var sum = 0f
+        var sumPitch = 0f
+        var sumYaw = 0f
         for (sample in baselineSamples) {
-            sum += sample.pitchDeg
+            sumPitch += sample.pitchDeg
+            sumYaw += sample.yawDeg
         }
         if (baselineSamples.isNotEmpty()) {
-            currentBaselineDeg = sum / baselineSamples.size
+            currentPitchBaselineDeg = sumPitch / baselineSamples.size
+            currentYawBaselineDeg = sumYaw / baselineSamples.size
         }
     }
 }
 
 class FaceGazeAnalyzer(
     private val onScrollGestureDetected: (ScrollDirection) -> Unit,
-    private val onWinkDetected: (WinkAction) -> Unit,
+    private val onWinkDetected: (action: WinkAction, gazeNormX: Float, gazeNormY: Float) -> Unit,
     private val onAdaptiveProfileUpdated: (AdaptiveProfile) -> Unit = {}
 ) : ImageAnalysis.Analyzer {
 
@@ -363,6 +431,9 @@ class FaceGazeAnalyzer(
 
     @Volatile
     private var lastProfilePersistMs: Long = 0L
+
+    private var smoothedGazeX: Float = 0.5f
+    private var smoothedGazeY: Float = 0.5f
 
     init {
         stateMachine.onNearMissDetected = { dir, peak ->
@@ -381,6 +452,8 @@ class FaceGazeAnalyzer(
             if (value) {
                 stateMachine.reset()
                 winkDetector.reset()
+                smoothedGazeX = 0.5f
+                smoothedGazeY = 0.5f
             }
         }
 
@@ -392,10 +465,18 @@ class FaceGazeAnalyzer(
     fun updateSettings(settings: GazeSettings) {
         learner.enabled = settings.adaptiveLearningEnabled
         learner.baseSensitivityDeg = settings.angleSensitivityDeg
+        stateMachine.horizontalEnabled = settings.horizontalScrollEnabled
         stateMachine.cooldownMs = settings.cooldownMs
         winkDetector.enabled = settings.winkActionsEnabled
         winkDetector.swapEyes = settings.swapEyes
         applyAdaptiveThresholds()
+    }
+
+    fun recordHeatmapSnap(rawNormX: Float, rawNormY: Float, snappedNormX: Float, snappedNormY: Float) {
+        val now = SystemClock.elapsedRealtime()
+        if (learner.onHeatmapSnapAdjustment(rawNormX, rawNormY, snappedNormX, snappedNormY)) {
+            persistProfile(force = true, nowMs = now)
+        }
     }
 
     fun flushPendingLearning() {
@@ -409,6 +490,8 @@ class FaceGazeAnalyzer(
     private fun applyAdaptiveThresholds() {
         stateMachine.upThresholdDeg = learner.effectiveUpThresholdDeg()
         stateMachine.downThresholdDeg = learner.effectiveDownThresholdDeg()
+        stateMachine.leftThresholdDeg = learner.effectiveLeftThresholdDeg()
+        stateMachine.rightThresholdDeg = learner.effectiveRightThresholdDeg()
         winkDetector.closedThreshold = learner.effectiveWinkClosedThreshold()
         winkDetector.leftOpenThreshold = learner.effectiveLeftOpenThreshold()
         winkDetector.rightOpenThreshold = learner.effectiveRightOpenThreshold()
@@ -469,6 +552,9 @@ class FaceGazeAnalyzer(
                             currentPitchDeg = 0f,
                             baselinePitchDeg = 0f,
                             deltaPitchDeg = 0f,
+                            deltaYawDeg = 0f,
+                            gazeNormX = 0.5f,
+                            gazeNormY = 0.5f,
                             eyeOpenScore = 0f
                         )
                     }
@@ -478,7 +564,7 @@ class FaceGazeAnalyzer(
                 consecutiveNoFaceFrames = 0
                 val nowMs = SystemClock.elapsedRealtime()
                 val eyeOpenScore = computeEyeOpenScore(primaryFace)
-                val combinedPitch = computeCombinedPitchAndGaze(primaryFace)
+                val (combinedPitch, combinedYaw) = computeCombinedPitchAndYaw(primaryFace)
 
                 val winkResult = winkDetector.evaluateDetailed(
                     timestampMs = nowMs,
@@ -489,8 +575,17 @@ class FaceGazeAnalyzer(
                 val evaluation = stateMachine.evaluate(
                     timestampMs = nowMs,
                     combinedPitchDeg = combinedPitch,
+                    combinedYawDeg = combinedYaw,
                     eyesOpenAvg = eyeOpenScore
                 )
+
+                // Map relative (deltaYaw, deltaPitch) into smooth normalized screen cursor [0..1]
+                val rawTargetX = (0.5f - (evaluation.deltaYawDeg / 26f) + learner.profile.gazeBiasNormX)
+                    .coerceIn(0.04f, 0.96f)
+                val rawTargetY = (0.5f - (evaluation.deltaPitchDeg / 22f) + learner.profile.gazeBiasNormY)
+                    .coerceIn(0.04f, 0.96f)
+                smoothedGazeX = smoothedGazeX * 0.68f + rawTargetX * 0.32f
+                smoothedGazeY = smoothedGazeY * 0.68f + rawTargetY * 0.32f
 
                 var shouldPersist = false
                 var forcePersist = false
@@ -517,7 +612,7 @@ class FaceGazeAnalyzer(
                         forcePersist = true
                     }
                     GazeEngineBus.recordWinkTriggered(winkResult.action)
-                    onWinkDetected(winkResult.action)
+                    onWinkDetected(winkResult.action, smoothedGazeX, smoothedGazeY)
                 }
 
                 val effectiveStatus = if ((nowMs - lastWinkFeedbackMs) < 750L) {
@@ -535,11 +630,19 @@ class FaceGazeAnalyzer(
                     currentPitchDeg = combinedPitch,
                     baselinePitchDeg = evaluation.baselinePitchDeg,
                     deltaPitchDeg = evaluation.deltaPitchDeg,
+                    deltaYawDeg = evaluation.deltaYawDeg,
+                    gazeNormX = smoothedGazeX,
+                    gazeNormY = smoothedGazeY,
                     eyeOpenScore = eyeOpenScore
                 )
 
                 evaluation.triggeredScroll?.let { direction ->
-                    if (learner.onScrollTriggered(nowMs, direction, evaluation.deltaPitchDeg)) {
+                    val peak = if (direction == ScrollDirection.UP || direction == ScrollDirection.DOWN) {
+                        evaluation.deltaPitchDeg
+                    } else {
+                        evaluation.deltaYawDeg
+                    }
+                    if (learner.onScrollTriggered(nowMs, direction, peak)) {
                         applyAdaptiveThresholds()
                         shouldPersist = true
                         forcePersist = true
@@ -571,22 +674,29 @@ class FaceGazeAnalyzer(
         }
     }
 
-    private fun computeCombinedPitchAndGaze(face: Face): Float {
+    private fun computeCombinedPitchAndYaw(face: Face): Pair<Float, Float> {
         val headPitch = face.headEulerAngleX
+        val headYaw = face.headEulerAngleY
+
         val leftEye = face.getLandmark(FaceLandmark.LEFT_EYE)?.position
         val rightEye = face.getLandmark(FaceLandmark.RIGHT_EYE)?.position
         val noseBase = face.getLandmark(FaceLandmark.NOSE_BASE)?.position
         val faceHeight = face.boundingBox.height().toFloat().coerceAtLeast(1f)
+        val faceWidth = face.boundingBox.width().toFloat().coerceAtLeast(1f)
 
-        val gazeBoost = if (leftEye != null && rightEye != null && noseBase != null) {
+        var pitchBoost = 0f
+        var yawBoost = 0f
+
+        if (leftEye != null && rightEye != null && noseBase != null) {
             val eyeMidY = (leftEye.y + rightEye.y) * 0.5f
-            val ratio = (noseBase.y - eyeMidY) / faceHeight
-            ((0.22f - ratio) * 18f).coerceIn(-4.5f, 4.5f)
-        } else {
-            0f
+            val eyeMidX = (leftEye.x + rightEye.x) * 0.5f
+            val yRatio = (noseBase.y - eyeMidY) / faceHeight
+            val xRatio = (noseBase.x - eyeMidX) / faceWidth
+            pitchBoost = ((0.22f - yRatio) * 18f).coerceIn(-4.5f, 4.5f)
+            yawBoost = (xRatio * 18f).coerceIn(-4.5f, 4.5f)
         }
 
-        return headPitch + gazeBoost
+        return (headPitch + pitchBoost) to (headYaw + yawBoost)
     }
 
     fun close() {

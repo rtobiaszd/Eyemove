@@ -72,6 +72,8 @@ class FloatingOverlayService : LifecycleService() {
     private var statusIconView: ImageView? = null
     private var statusLabelView: TextView? = null
     private var overlayParams: WindowManager.LayoutParams? = null
+    private var heatmapOverlayView: GazeHeatmapOverlayView? = null
+    private var lastHandledTapSeq: Long = 0L
 
     private val persistenceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -88,8 +90,15 @@ class FloatingOverlayService : LifecycleService() {
                     durationMs = currentSettings.scrollDurationMs
                 )
             },
-            onWinkDetected = { winkAction ->
-                AutoScrollAccessibilityService.dispatchWinkAction(winkAction)
+            onWinkDetected = { winkAction, gazeX, gazeY ->
+                AutoScrollAccessibilityService.dispatchWinkAction(
+                    action = winkAction,
+                    gazeNormX = gazeX,
+                    gazeNormY = gazeY,
+                    onSnapFeedback = { rawX, rawY, snappedX, snappedY ->
+                        faceGazeAnalyzer.recordHeatmapSnap(rawX, rawY, snappedX, snappedY)
+                    }
+                )
             },
             onAdaptiveProfileUpdated = { profile ->
                 persistenceScope.launch {
@@ -108,6 +117,7 @@ class FloatingOverlayService : LifecycleService() {
         }
 
         GazeEngineBus.setServiceRunning(true)
+        setupHeatmapOverlay()
         setupFloatingPillOverlay()
         observeSettingsAndTelemetry()
         startFrontCameraAnalysis()
@@ -228,6 +238,13 @@ class FloatingOverlayService : LifecycleService() {
             settingsRepository.settingsFlow.collectLatest { settings ->
                 currentSettings = settings
                 faceGazeAnalyzer.updateSettings(settings)
+                heatmapOverlayView?.visibility = if (
+                    settings.heatmapOverlayEnabled && !GazeEngineBus.telemetry.value.isPaused
+                ) {
+                    View.VISIBLE
+                } else {
+                    View.GONE
+                }
             }
         }
 
@@ -235,6 +252,25 @@ class FloatingOverlayService : LifecycleService() {
             GazeEngineBus.telemetry.collectLatest { telemetry ->
                 faceGazeAnalyzer.isPaused = telemetry.isPaused
                 updateOverlayAppearance(telemetry.overlayStatus)
+
+                val heatmap = heatmapOverlayView
+                if (heatmap != null) {
+                    val shouldShow = currentSettings.heatmapOverlayEnabled && !telemetry.isPaused
+                    heatmap.visibility = if (shouldShow) View.VISIBLE else View.GONE
+                    if (shouldShow) {
+                        val faceActive = telemetry.overlayStatus != OverlayStatus.NO_FACE &&
+                            telemetry.overlayStatus != OverlayStatus.PAUSED
+                        heatmap.updateGaze(telemetry.gazeNormX, telemetry.gazeNormY, faceActive)
+                        if (telemetry.tapSequenceId != lastHandledTapSeq) {
+                            lastHandledTapSeq = telemetry.tapSequenceId
+                            val tx = telemetry.lastTapNormX
+                            val ty = telemetry.lastTapNormY
+                            if (tx != null && ty != null) {
+                                heatmap.triggerClickRipple(tx, ty)
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -274,6 +310,35 @@ class FloatingOverlayService : LifecycleService() {
                 stopSelf()
             }
         }, ContextCompat.getMainExecutor(this))
+    }
+
+    private fun setupHeatmapOverlay() {
+        val layoutFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            layoutFlag,
+            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        )
+
+        val heatmap = GazeHeatmapOverlayView(this)
+        heatmapOverlayView = heatmap
+        runCatching {
+            windowManager.addView(heatmap, params)
+        }.onFailure { error ->
+            Log.w(TAG, "Unable to attach heatmap overlay", error)
+            heatmapOverlayView = null
+        }
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -458,6 +523,8 @@ class FloatingOverlayService : LifecycleService() {
             OverlayStatus.ACTIVE_FACE -> Triple("#10B981", "#6EE7B7", R.string.overlay_status_active)
             OverlayStatus.SCROLL_UP_TRIGGERED -> Triple("#0284C7", "#7DD3FC", R.string.overlay_status_scroll_up)
             OverlayStatus.SCROLL_DOWN_TRIGGERED -> Triple("#0284C7", "#7DD3FC", R.string.overlay_status_scroll_down)
+            OverlayStatus.SCROLL_LEFT_TRIGGERED -> Triple("#0284C7", "#7DD3FC", R.string.overlay_status_scroll_left)
+            OverlayStatus.SCROLL_RIGHT_TRIGGERED -> Triple("#0284C7", "#7DD3FC", R.string.overlay_status_scroll_right)
             OverlayStatus.RIGHT_WINK_TRIGGERED -> Triple("#EC4899", "#F9A8D4", R.string.overlay_status_wink_right)
             OverlayStatus.LEFT_WINK_TRIGGERED -> Triple("#6366F1", "#A5B4FC", R.string.overlay_status_wink_left)
             OverlayStatus.PAUSED -> Triple("#94A3B8", "#CBD5E1", R.string.overlay_status_paused)
@@ -497,6 +564,12 @@ class FloatingOverlayService : LifecycleService() {
             }
         }
         overlayView = null
+        heatmapOverlayView?.let { view ->
+            if (view.isAttachedToWindow) {
+                runCatching { windowManager.removeView(view) }
+            }
+        }
+        heatmapOverlayView = null
         super.onDestroy()
     }
 

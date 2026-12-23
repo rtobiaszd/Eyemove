@@ -7,7 +7,16 @@ import kotlinx.coroutines.flow.update
 
 enum class ScrollDirection {
     UP,
-    DOWN
+    DOWN,
+    LEFT,
+    RIGHT;
+
+    fun opposite(): ScrollDirection = when (this) {
+        UP -> DOWN
+        DOWN -> UP
+        LEFT -> RIGHT
+        RIGHT -> LEFT
+    }
 }
 
 enum class WinkAction {
@@ -20,6 +29,8 @@ enum class OverlayStatus {
     ACTIVE_FACE,
     SCROLL_UP_TRIGGERED,
     SCROLL_DOWN_TRIGGERED,
+    SCROLL_LEFT_TRIGGERED,
+    SCROLL_RIGHT_TRIGGERED,
     RIGHT_WINK_TRIGGERED,
     LEFT_WINK_TRIGGERED,
     PAUSED
@@ -33,6 +44,12 @@ data class GazeTelemetry(
     val currentPitchDeg: Float = 0f,
     val baselinePitchDeg: Float = 0f,
     val deltaPitchDeg: Float = 0f,
+    val deltaYawDeg: Float = 0f,
+    val gazeNormX: Float = 0.5f,
+    val gazeNormY: Float = 0.5f,
+    val lastTapNormX: Float? = null,
+    val lastTapNormY: Float? = null,
+    val tapSequenceId: Long = 0L,
     val eyeOpenScore: Float = 1f,
     val scrollCount: Int = 0,
     val actionCount: Int = 0,
@@ -53,7 +70,10 @@ object GazeEngineBus {
                     isPaused = false,
                     overlayStatus = OverlayStatus.NO_FACE,
                     currentPitchDeg = 0f,
-                    deltaPitchDeg = 0f
+                    deltaPitchDeg = 0f,
+                    deltaYawDeg = 0f,
+                    gazeNormX = 0.5f,
+                    gazeNormY = 0.5f
                 )
             } else {
                 it.copy(
@@ -61,15 +81,6 @@ object GazeEngineBus {
                     overlayStatus = if (it.isPaused) OverlayStatus.PAUSED else OverlayStatus.NO_FACE
                 )
             }
-        }
-    }
-
-    fun setPaused(paused: Boolean) {
-        _telemetry.update {
-            it.copy(
-                isPaused = paused,
-                overlayStatus = if (paused) OverlayStatus.PAUSED else OverlayStatus.NO_FACE
-            )
         }
     }
 
@@ -94,6 +105,9 @@ object GazeEngineBus {
         currentPitchDeg: Float,
         baselinePitchDeg: Float,
         deltaPitchDeg: Float,
+        deltaYawDeg: Float,
+        gazeNormX: Float,
+        gazeNormY: Float,
         eyeOpenScore: Float
     ) {
         _telemetry.update { current ->
@@ -103,6 +117,9 @@ object GazeEngineBus {
                 currentPitchDeg = currentPitchDeg,
                 baselinePitchDeg = baselinePitchDeg,
                 deltaPitchDeg = deltaPitchDeg,
+                deltaYawDeg = deltaYawDeg,
+                gazeNormX = gazeNormX,
+                gazeNormY = gazeNormY,
                 eyeOpenScore = eyeOpenScore
             )
         }
@@ -110,12 +127,14 @@ object GazeEngineBus {
 
     fun recordScrollTriggered(direction: ScrollDirection) {
         _telemetry.update { current ->
+            val status = when (direction) {
+                ScrollDirection.UP -> OverlayStatus.SCROLL_UP_TRIGGERED
+                ScrollDirection.DOWN -> OverlayStatus.SCROLL_DOWN_TRIGGERED
+                ScrollDirection.LEFT -> OverlayStatus.SCROLL_LEFT_TRIGGERED
+                ScrollDirection.RIGHT -> OverlayStatus.SCROLL_RIGHT_TRIGGERED
+            }
             current.copy(
-                overlayStatus = if (direction == ScrollDirection.UP) {
-                    OverlayStatus.SCROLL_UP_TRIGGERED
-                } else {
-                    OverlayStatus.SCROLL_DOWN_TRIGGERED
-                },
+                overlayStatus = status,
                 scrollCount = current.scrollCount + 1,
                 lastDirection = direction
             )
@@ -132,6 +151,16 @@ object GazeEngineBus {
                 },
                 actionCount = current.actionCount + 1,
                 lastWinkAction = action
+            )
+        }
+    }
+
+    fun recordHeatmapClick(normX: Float, normY: Float) {
+        _telemetry.update { current ->
+            current.copy(
+                lastTapNormX = normX.coerceIn(0f, 1f),
+                lastTapNormY = normY.coerceIn(0f, 1f),
+                tapSequenceId = current.tapSequenceId + 1L
             )
         }
     }

@@ -13,9 +13,10 @@ import android.util.Log
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import com.example.vision.GazeEngineBus
 import com.example.vision.ScrollDirection
 import com.example.vision.WinkAction
-import com.example.vision.GazeEngineBus
+import kotlin.math.hypot
 import kotlin.random.Random
 
 data class AccessibilityCandidate(
@@ -27,6 +28,11 @@ data class AccessibilityCandidate(
     val isClickable: Boolean,
     val isEditable: Boolean,
     val nodeRef: AccessibilityNodeInfo? = null
+)
+
+data class WinkTargetResolution(
+    val candidate: AccessibilityCandidate?,
+    val isHeatmapSnap: Boolean
 )
 
 object AccessibilityTargetMatcher {
@@ -53,19 +59,75 @@ object AccessibilityTargetMatcher {
         action: WinkAction,
         candidates: List<AccessibilityCandidate>,
         screenWidth: Int,
-        screenHeight: Int
-    ): AccessibilityCandidate? {
-        // Priority 1 (both Right & Left wink): Skip / Close Ad or Video Stream overlay on the right side
+        screenHeight: Int,
+        gazeNormX: Float = 0.5f,
+        gazeNormY: Float = 0.5f,
+        heatmapSnapRadiusPx: Float = 260f
+    ): AccessibilityCandidate? = resolveTarget(
+        action = action,
+        candidates = candidates,
+        screenWidth = screenWidth,
+        screenHeight = screenHeight,
+        gazeNormX = gazeNormX,
+        gazeNormY = gazeNormY,
+        heatmapSnapRadiusPx = heatmapSnapRadiusPx
+    ).candidate
+
+    fun resolveTarget(
+        action: WinkAction,
+        candidates: List<AccessibilityCandidate>,
+        screenWidth: Int,
+        screenHeight: Int,
+        gazeNormX: Float = 0.5f,
+        gazeNormY: Float = 0.5f,
+        heatmapSnapRadiusPx: Float = 260f
+    ): WinkTargetResolution {
+        // Priority 1: Skip / Close Ad or Video Stream overlay on right side
         val adSkipCandidate = findBestAdSkipOrClose(candidates, screenWidth, screenHeight)
         if (adSkipCandidate != null) {
-            return adSkipCandidate
+            return WinkTargetResolution(adSkipCandidate, isHeatmapSnap = false)
         }
 
-        // Priority 2: Social video action depending on Right vs Left eye wink
-        return when (action) {
+        // Priority 2: Social video action depending on Right (Like) vs Left (Share/Send)
+        val socialCandidate = when (action) {
             WinkAction.RIGHT_LIKE_OR_CLOSE -> findBestLikeTarget(candidates, screenWidth)
             WinkAction.LEFT_SHARE_OR_CLOSE -> findBestShareTarget(candidates, screenWidth)
         }
+        if (socialCandidate != null) {
+            return WinkTargetResolution(socialCandidate, isHeatmapSnap = false)
+        }
+
+        // Priority 3: Normal phone operation -> snap to clickable UI element near Gaze Heatmap cursor
+        val gazeX = (gazeNormX * screenWidth).toInt()
+        val gazeY = (gazeNormY * screenHeight).toInt()
+        val nearest = findNearestClickableToGaze(candidates, gazeX, gazeY, heatmapSnapRadiusPx)
+        return WinkTargetResolution(nearest, isHeatmapSnap = nearest != null)
+    }
+
+    private fun findNearestClickableToGaze(
+        candidates: List<AccessibilityCandidate>,
+        gazeX: Int,
+        gazeY: Int,
+        maxRadiusPx: Float
+    ): AccessibilityCandidate? {
+        var best: AccessibilityCandidate? = null
+        var bestDist = Float.MAX_VALUE
+
+        for (c in candidates) {
+            if (!c.isClickable) continue
+            if (c.bounds.contains(gazeX, gazeY)) {
+                return c
+            }
+            val dist = hypot(
+                (c.bounds.centerX() - gazeX).toFloat(),
+                (c.bounds.centerY() - gazeY).toFloat()
+            )
+            if (dist <= maxRadiusPx && dist < bestDist) {
+                bestDist = dist
+                best = c
+            }
+        }
+        return best
     }
 
     private fun findBestAdSkipOrClose(
@@ -86,7 +148,7 @@ object AccessibilityTargetMatcher {
             val cy = c.bounds.centerY()
             val onRightSide = cx >= screenWidth * 0.50f
             val inCornerZone = cx >= screenWidth * 0.62f &&
-                (cy <= screenHeight * 0.30f || cy >= screenHeight * 0.62f)
+                (cy <= heightBoundaryTop(screenHeight) || cy >= screenHeight * 0.62f)
 
             var score = 0
             when {
@@ -126,6 +188,8 @@ object AccessibilityTargetMatcher {
         }
         return best
     }
+
+    private fun heightBoundaryTop(screenHeight: Int): Float = screenHeight * 0.30f
 
     private fun findBestLikeTarget(
         candidates: List<AccessibilityCandidate>,
@@ -227,7 +291,7 @@ class AutoScrollAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // On-demand node inspection happens during wink actions.
+        // Node inspection occurs on demand during wink actions.
     }
 
     override fun onInterrupt() {
@@ -247,22 +311,53 @@ class AutoScrollAccessibilityService : AccessibilityService() {
             val (width, height) = getScreenDimensions()
             if (width <= 0 || height <= 0) return@post
 
-            val centerX = width * 0.5f
-            val startX = (centerX + Random.nextInt(-28, 29)).coerceIn(40f, width - 40f)
-            val controlX = (centerX + Random.nextInt(-24, 25)).coerceIn(40f, width - 40f)
-            val endX = (centerX + Random.nextInt(-20, 21)).coerceIn(40f, width - 40f)
-
+            val startX: Float
             val startY: Float
+            val endX: Float
             val endY: Float
-            if (direction == ScrollDirection.UP) {
-                startY = height * 0.75f
-                endY = height * 0.25f
-            } else {
-                startY = height * 0.25f
-                endY = height * 0.75f
-            }
+            val controlX: Float
+            val controlY: Float
 
-            val controlY = (startY + endY) * 0.5f + Random.nextInt(-18, 19)
+            when (direction) {
+                ScrollDirection.UP -> {
+                    val cx = width * 0.5f
+                    startX = (cx + Random.nextInt(-26, 27)).coerceIn(40f, width - 40f)
+                    controlX = (cx + Random.nextInt(-20, 21)).coerceIn(40f, width - 40f)
+                    endX = (cx + Random.nextInt(-18, 19)).coerceIn(40f, width - 40f)
+                    startY = height * 0.75f
+                    endY = height * 0.25f
+                    controlY = (startY + endY) * 0.5f + Random.nextInt(-16, 17)
+                }
+                ScrollDirection.DOWN -> {
+                    val cx = width * 0.5f
+                    startX = (cx + Random.nextInt(-26, 27)).coerceIn(40f, width - 40f)
+                    controlX = (cx + Random.nextInt(-20, 21)).coerceIn(40f, width - 40f)
+                    endX = (cx + Random.nextInt(-18, 19)).coerceIn(40f, width - 40f)
+                    startY = height * 0.25f
+                    endY = height * 0.75f
+                    controlY = (startY + endY) * 0.5f + Random.nextInt(-16, 17)
+                }
+                ScrollDirection.LEFT -> {
+                    // Looking left -> swipe right-to-left (82% -> 18%)
+                    val cy = height * 0.5f
+                    startY = (cy + Random.nextInt(-24, 25)).coerceIn(60f, height - 60f)
+                    controlY = (cy + Random.nextInt(-18, 19)).coerceIn(60f, height - 60f)
+                    endY = (cy + Random.nextInt(-16, 17)).coerceIn(60f, height - 60f)
+                    startX = width * 0.82f
+                    endX = width * 0.18f
+                    controlX = (startX + endX) * 0.5f + Random.nextInt(-16, 17)
+                }
+                ScrollDirection.RIGHT -> {
+                    // Looking right -> swipe left-to-right (18% -> 82%)
+                    val cy = height * 0.5f
+                    startY = (cy + Random.nextInt(-24, 25)).coerceIn(60f, height - 60f)
+                    controlY = (cy + Random.nextInt(-18, 19)).coerceIn(60f, height - 60f)
+                    endY = (cy + Random.nextInt(-16, 17)).coerceIn(60f, height - 60f)
+                    startX = width * 0.18f
+                    endX = width * 0.82f
+                    controlX = (startX + endX) * 0.5f + Random.nextInt(-16, 17)
+                }
+            }
 
             val path = Path().apply {
                 moveTo(startX, startY)
@@ -279,32 +374,45 @@ class AutoScrollAccessibilityService : AccessibilityService() {
         }
     }
 
-    fun performWinkAction(action: WinkAction) {
+    fun performWinkAction(
+        action: WinkAction,
+        gazeNormX: Float,
+        gazeNormY: Float,
+        onSnapFeedback: (rawX: Float, rawY: Float, snappedX: Float, snappedY: Float) -> Unit = { _, _, _, _ -> }
+    ) {
         mainHandler.post {
             val (width, height) = getScreenDimensions()
             if (width <= 0 || height <= 0) return@post
 
+            val snapRadiusPx = 96f * resources.displayMetrics.density
             val candidates = collectWindowCandidates()
-            val target = AccessibilityTargetMatcher.findBestTarget(
+            val resolution = AccessibilityTargetMatcher.resolveTarget(
                 action = action,
                 candidates = candidates,
                 screenWidth = width,
-                screenHeight = height
+                screenHeight = height,
+                gazeNormX = gazeNormX,
+                gazeNormY = gazeNormY,
+                heatmapSnapRadiusPx = snapRadiusPx
             )
 
+            val target = resolution.candidate
             if (target != null) {
+                val tx = target.bounds.centerX().toFloat().coerceIn(8f, width - 8f)
+                val ty = target.bounds.centerY().toFloat().coerceIn(8f, height - 8f)
                 val clicked = target.nodeRef?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
                 if (!clicked) {
-                    dispatchTap(
-                        x = target.bounds.centerX().toFloat().coerceIn(8f, width - 8f),
-                        y = target.bounds.centerY().toFloat().coerceIn(8f, height - 8f)
-                    )
+                    dispatchTap(tx, ty)
                 }
-                Log.d(TAG, "Wink $action clicked target: ${target.contentDescription.ifBlank { target.text }}")
+                val normTx = (tx / width).coerceIn(0f, 1f)
+                val normTy = (ty / height).coerceIn(0f, 1f)
+                GazeEngineBus.recordHeatmapClick(normTx, normTy)
+                if (resolution.isHeatmapSnap) {
+                    onSnapFeedback(gazeNormX, gazeNormY, normTx, normTy)
+                }
                 return@post
             }
 
-            // Smart right-rail fallback for social video apps whose players don't expose accessibility labels
             val activePkg = rootInActiveWindow?.packageName?.toString().orEmpty()
             if (AccessibilityTargetMatcher.isSocialVideoPackage(activePkg)) {
                 val fallbackX = width * 0.91f
@@ -313,8 +421,15 @@ class AutoScrollAccessibilityService : AccessibilityService() {
                     WinkAction.LEFT_SHARE_OR_CLOSE -> height * 0.72f
                 }
                 dispatchTap(fallbackX, fallbackY)
-                Log.d(TAG, "Wink $action used social right-rail fallback tap at ($fallbackX, $fallbackY)")
+                GazeEngineBus.recordHeatmapClick(fallbackX / width, fallbackY / height)
+                return@post
             }
+
+            // Normal phone operation fallback: tap directly on the marked gaze heatmap coordinate
+            val tapX = (gazeNormX * width).coerceIn(12f, width - 12f)
+            val tapY = (gazeNormY * height).coerceIn(12f, height - 12f)
+            dispatchTap(tapX, tapY)
+            GazeEngineBus.recordHeatmapClick(gazeNormX, gazeNormY)
         }
     }
 
@@ -343,9 +458,9 @@ class AutoScrollAccessibilityService : AccessibilityService() {
                 val text = node.text?.toString().orEmpty()
                 val desc = node.contentDescription?.toString().orEmpty()
                 val viewId = node.viewIdResourceName.orEmpty()
+                val clickableNode = findClickableAncestor(node)
 
-                if (!rect.isEmpty && (text.isNotBlank() || desc.isNotBlank() || viewId.isNotBlank())) {
-                    val clickableNode = findClickableAncestor(node)
+                if (!rect.isEmpty && (text.isNotBlank() || desc.isNotBlank() || viewId.isNotBlank() || clickableNode != null)) {
                     val clickableBounds = Rect()
                     if (clickableNode != null) {
                         clickableNode.getBoundsInScreen(clickableBounds)
@@ -427,9 +542,14 @@ class AutoScrollAccessibilityService : AccessibilityService() {
             return true
         }
 
-        fun dispatchWinkAction(action: WinkAction): Boolean {
+        fun dispatchWinkAction(
+            action: WinkAction,
+            gazeNormX: Float,
+            gazeNormY: Float,
+            onSnapFeedback: (rawX: Float, rawY: Float, snappedX: Float, snappedY: Float) -> Unit = { _, _, _, _ -> }
+        ): Boolean {
             val service = instance ?: return false
-            service.performWinkAction(action)
+            service.performWinkAction(action, gazeNormX, gazeNormY, onSnapFeedback)
             return true
         }
     }

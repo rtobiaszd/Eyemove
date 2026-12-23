@@ -115,6 +115,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun onHorizontalScrollChanged(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.updateHorizontalScrollEnabled(enabled)
+        }
+    }
+
+    fun onHeatmapOverlayChanged(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.updateHeatmapOverlayEnabled(enabled)
+        }
+    }
+
     fun resetAdaptiveProfile() {
         viewModelScope.launch {
             settingsRepository.resetAdaptiveProfile()

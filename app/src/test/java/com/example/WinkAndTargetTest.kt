@@ -141,4 +141,39 @@ class WinkAndTargetTest {
         assertEquals(likeNode, rightTarget)
         assertEquals(sendNode, leftTarget)
     }
+
+    @Test
+    fun `matcher snaps to nearest clickable UI control near gaze heatmap cursor in normal apps`() {
+        val topButton = AccessibilityCandidate(
+            text = "Configurações",
+            contentDescription = "Configurações",
+            viewId = "com.android.settings:id/settings_btn",
+            packageName = "com.android.settings",
+            bounds = Rect(100, 200, 300, 320),
+            isClickable = true,
+            isEditable = false
+        )
+        val nearbyItem = AccessibilityCandidate(
+            text = "Abrir artigo",
+            contentDescription = "Abrir artigo",
+            viewId = "com.android.chrome:id/article_card",
+            packageName = "com.android.chrome",
+            bounds = Rect(420, 1140, 680, 1280),
+            isClickable = true,
+            isEditable = false
+        )
+
+        val resolution = AccessibilityTargetMatcher.resolveTarget(
+            action = WinkAction.LEFT_SHARE_OR_CLOSE,
+            candidates = listOf(topButton, nearbyItem),
+            screenWidth = 1080,
+            screenHeight = 2400,
+            gazeNormX = 0.50f,
+            gazeNormY = 0.50f,
+            heatmapSnapRadiusPx = 260f
+        )
+
+        assertEquals(nearbyItem, resolution.candidate)
+        assertEquals(true, resolution.isHeatmapSnap)
+    }
 }

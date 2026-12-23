@@ -21,10 +21,13 @@ data class GazeSettings(
     val cooldownMs: Long = DEFAULT_COOLDOWN_MS,
     val winkActionsEnabled: Boolean = true,
     val swapEyes: Boolean = false,
-    val adaptiveLearningEnabled: Boolean = true
+    val adaptiveLearningEnabled: Boolean = true,
+    val horizontalScrollEnabled: Boolean = true,
+    val heatmapOverlayEnabled: Boolean = true
 ) {
     companion object {
         const val DEFAULT_ANGLE_SENSITIVITY_DEG = 8.5f
+        const val DEFAULT_HORIZONTAL_SENSITIVITY_DEG = 11.0f
         const val DEFAULT_SCROLL_DURATION_MS = 260L
         const val DEFAULT_COOLDOWN_MS = 900L
 
@@ -48,15 +51,20 @@ class GazeSettingsRepository(private val context: Context) {
         val WINK_ACTIONS_ENABLED = booleanPreferencesKey("wink_actions_enabled")
         val SWAP_EYES = booleanPreferencesKey("swap_eyes")
         val ADAPTIVE_LEARNING_ENABLED = booleanPreferencesKey("adaptive_learning_enabled")
+        val HORIZONTAL_SCROLL_ENABLED = booleanPreferencesKey("horizontal_scroll_enabled")
+        val HEATMAP_OVERLAY_ENABLED = booleanPreferencesKey("heatmap_overlay_enabled")
 
-        // Locally learned user intent profile
         val LEARNED_UP_DEG = floatPreferencesKey("learned_up_deg")
         val LEARNED_DOWN_DEG = floatPreferencesKey("learned_down_deg")
+        val LEARNED_LEFT_DEG = floatPreferencesKey("learned_left_deg")
+        val LEARNED_RIGHT_DEG = floatPreferencesKey("learned_right_deg")
         val LEARNED_JITTER_DEG = floatPreferencesKey("learned_jitter_deg")
         val LEARNED_LEFT_OPEN = floatPreferencesKey("learned_left_open")
         val LEARNED_RIGHT_OPEN = floatPreferencesKey("learned_right_open")
         val LEARNED_WINK_CLOSED = floatPreferencesKey("learned_wink_closed")
         val LEARNED_WINK_HOLD_MS = longPreferencesKey("learned_wink_hold_ms")
+        val LEARNED_BIAS_X = floatPreferencesKey("learned_gaze_bias_x")
+        val LEARNED_BIAS_Y = floatPreferencesKey("learned_gaze_bias_y")
         val LEARNED_CONFIRMED_COUNT = intPreferencesKey("learned_confirmed_count")
         val LEARNED_CORRECTION_COUNT = intPreferencesKey("learned_correction_count")
     }
@@ -74,7 +82,9 @@ class GazeSettingsRepository(private val context: Context) {
                 .coerceIn(GazeSettings.MIN_COOLDOWN_MS, GazeSettings.MAX_COOLDOWN_MS),
             winkActionsEnabled = prefs[Keys.WINK_ACTIONS_ENABLED] ?: true,
             swapEyes = prefs[Keys.SWAP_EYES] ?: false,
-            adaptiveLearningEnabled = prefs[Keys.ADAPTIVE_LEARNING_ENABLED] ?: true
+            adaptiveLearningEnabled = prefs[Keys.ADAPTIVE_LEARNING_ENABLED] ?: true,
+            horizontalScrollEnabled = prefs[Keys.HORIZONTAL_SCROLL_ENABLED] ?: true,
+            heatmapOverlayEnabled = prefs[Keys.HEATMAP_OVERLAY_ENABLED] ?: true
         )
     }
 
@@ -86,11 +96,19 @@ class GazeSettingsRepository(private val context: Context) {
             downThresholdDeg = (prefs[Keys.LEARNED_DOWN_DEG]
                 ?: GazeSettings.DEFAULT_ANGLE_SENSITIVITY_DEG)
                 .coerceIn(GazeSettings.MIN_ANGLE_DEG, GazeSettings.MAX_ANGLE_DEG),
+            leftThresholdDeg = (prefs[Keys.LEARNED_LEFT_DEG]
+                ?: GazeSettings.DEFAULT_HORIZONTAL_SENSITIVITY_DEG)
+                .coerceIn(GazeSettings.MIN_ANGLE_DEG, GazeSettings.MAX_ANGLE_DEG),
+            rightThresholdDeg = (prefs[Keys.LEARNED_RIGHT_DEG]
+                ?: GazeSettings.DEFAULT_HORIZONTAL_SENSITIVITY_DEG)
+                .coerceIn(GazeSettings.MIN_ANGLE_DEG, GazeSettings.MAX_ANGLE_DEG),
             restingJitterDeg = (prefs[Keys.LEARNED_JITTER_DEG] ?: 0.8f).coerceIn(0.1f, 6.0f),
             leftOpenBaseline = (prefs[Keys.LEARNED_LEFT_OPEN] ?: 0.88f).coerceIn(0.62f, 0.98f),
             rightOpenBaseline = (prefs[Keys.LEARNED_RIGHT_OPEN] ?: 0.88f).coerceIn(0.62f, 0.98f),
             winkClosedThreshold = (prefs[Keys.LEARNED_WINK_CLOSED] ?: 0.30f).coerceIn(0.20f, 0.42f),
             winkHoldMs = (prefs[Keys.LEARNED_WINK_HOLD_MS] ?: 130L).coerceIn(95L, 210L),
+            gazeBiasNormX = (prefs[Keys.LEARNED_BIAS_X] ?: 0f).coerceIn(-0.18f, 0.18f),
+            gazeBiasNormY = (prefs[Keys.LEARNED_BIAS_Y] ?: 0f).coerceIn(-0.18f, 0.18f),
             confirmedGesturesCount = (prefs[Keys.LEARNED_CONFIRMED_COUNT] ?: 0).coerceAtLeast(0),
             correctionCount = (prefs[Keys.LEARNED_CORRECTION_COUNT] ?: 0).coerceAtLeast(0)
         )
@@ -141,15 +159,31 @@ class GazeSettingsRepository(private val context: Context) {
         }
     }
 
+    suspend fun updateHorizontalScrollEnabled(enabled: Boolean) {
+        context.gazeDataStore.edit { prefs ->
+            prefs[Keys.HORIZONTAL_SCROLL_ENABLED] = enabled
+        }
+    }
+
+    suspend fun updateHeatmapOverlayEnabled(enabled: Boolean) {
+        context.gazeDataStore.edit { prefs ->
+            prefs[Keys.HEATMAP_OVERLAY_ENABLED] = enabled
+        }
+    }
+
     suspend fun saveAdaptiveProfile(profile: AdaptiveProfile) {
         context.gazeDataStore.edit { prefs ->
             prefs[Keys.LEARNED_UP_DEG] = profile.upThresholdDeg
             prefs[Keys.LEARNED_DOWN_DEG] = profile.downThresholdDeg
+            prefs[Keys.LEARNED_LEFT_DEG] = profile.leftThresholdDeg
+            prefs[Keys.LEARNED_RIGHT_DEG] = profile.rightThresholdDeg
             prefs[Keys.LEARNED_JITTER_DEG] = profile.restingJitterDeg
             prefs[Keys.LEARNED_LEFT_OPEN] = profile.leftOpenBaseline
             prefs[Keys.LEARNED_RIGHT_OPEN] = profile.rightOpenBaseline
             prefs[Keys.LEARNED_WINK_CLOSED] = profile.winkClosedThreshold
             prefs[Keys.LEARNED_WINK_HOLD_MS] = profile.winkHoldMs
+            prefs[Keys.LEARNED_BIAS_X] = profile.gazeBiasNormX
+            prefs[Keys.LEARNED_BIAS_Y] = profile.gazeBiasNormY
             prefs[Keys.LEARNED_CONFIRMED_COUNT] = profile.confirmedGesturesCount
             prefs[Keys.LEARNED_CORRECTION_COUNT] = profile.correctionCount
         }
@@ -167,6 +201,8 @@ class GazeSettingsRepository(private val context: Context) {
             prefs[Keys.WINK_ACTIONS_ENABLED] = true
             prefs[Keys.SWAP_EYES] = false
             prefs[Keys.ADAPTIVE_LEARNING_ENABLED] = true
+            prefs[Keys.HORIZONTAL_SCROLL_ENABLED] = true
+            prefs[Keys.HEATMAP_OVERLAY_ENABLED] = true
         }
     }
 }
