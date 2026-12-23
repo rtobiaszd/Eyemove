@@ -42,6 +42,7 @@ import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
 import com.example.MainActivity
 import com.example.R
+import com.example.context.LocalContextCollector
 import com.example.data.GazeSettings
 import com.example.data.GazeSettingsRepository
 import com.example.vision.FaceGazeAnalyzer
@@ -63,6 +64,7 @@ class FloatingOverlayService : LifecycleService() {
     private lateinit var settingsRepository: GazeSettingsRepository
     private lateinit var cameraExecutor: ExecutorService
     private lateinit var faceGazeAnalyzer: FaceGazeAnalyzer
+    private lateinit var localContextCollector: LocalContextCollector
 
     private var cameraProvider: ProcessCameraProvider? = null
     private var currentSettings = GazeSettings()
@@ -81,6 +83,7 @@ class FloatingOverlayService : LifecycleService() {
         super.onCreate()
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         settingsRepository = GazeSettingsRepository(applicationContext)
+        localContextCollector = LocalContextCollector(applicationContext)
         cameraExecutor = Executors.newSingleThreadExecutor()
 
         faceGazeAnalyzer = FaceGazeAnalyzer(
@@ -117,6 +120,7 @@ class FloatingOverlayService : LifecycleService() {
         }
 
         GazeEngineBus.setServiceRunning(true)
+        localContextCollector.start()
         setupHeatmapOverlay()
         setupFloatingPillOverlay()
         observeSettingsAndTelemetry()
@@ -553,6 +557,7 @@ class FloatingOverlayService : LifecycleService() {
     }
 
     override fun onDestroy() {
+        runCatching { localContextCollector.stop() }
         runCatching { faceGazeAnalyzer.flushPendingLearning() }
         GazeEngineBus.setServiceRunning(false)
         runCatching { cameraProvider?.unbindAll() }

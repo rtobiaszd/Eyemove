@@ -15,19 +15,28 @@ data class AdaptiveProfile(
     val winkHoldMs: Long = 130L,
     val gazeBiasNormX: Float = 0f,
     val gazeBiasNormY: Float = 0f,
+    val velocitySensitivityBoost: Float = 1.0f,
+    val spatialPriorGrid: List<Float> = List(SPATIAL_GRID_CELLS) { 0f },
+    val lastCorrectionSummary: String = "",
     val confirmedGesturesCount: Int = 0,
     val correctionCount: Int = 0
 ) {
     val totalSamples: Int
         get() = confirmedGesturesCount + correctionCount
+
+    companion object {
+        const val SPATIAL_COLS = 3
+        const val SPATIAL_ROWS = 4
+        const val SPATIAL_GRID_CELLS = SPATIAL_COLS * SPATIAL_ROWS
+    }
 }
 
 /**
- * 100% on-device adaptive intent learner.
+ * 100% on-device adaptive intent learner with correction-first priority.
  *
- * Continuously refines 4-way head/gaze thresholds (up/down/left/right independently),
- * environmental jitter floor, unilateral wink thresholds, and screen gaze-aim bias
- * based on the user's real biomechanical patterns and corrections.
+ * Weights explicit user corrections (reverse gaze swipes, manual touch counter-scrolls,
+ * back/undo taps after clicks, and missed-intent manual scrolls) much more strongly than
+ * routine passive confirmations, while fusing local camera, sensor, and Wi-Fi stability signals.
  */
 class AdaptiveIntentLearner(
     initialProfile: AdaptiveProfile = AdaptiveProfile()
@@ -35,13 +44,14 @@ class AdaptiveIntentLearner(
     var enabled: Boolean = true
     var baseSensitivityDeg: Float = GazeSettings.DEFAULT_ANGLE_SENSITIVITY_DEG
 
-    var profile: AdaptiveProfile = initialProfile
+    var profile: AdaptiveProfile = sanitizeProfile(initialProfile)
         private set
 
     private var lastScrollTimeMs: Long = -10_000L
     private var lastScrollDirection: ScrollDirection? = null
     private var pendingConfirmation: PendingScroll? = null
     private var lastNearMissTimeMs: Long = -10_000L
+    private var lastNearMissDir: ScrollDirection? = null
     private var prevRestingPitch: Float? = null
 
     private data class PendingScroll(
@@ -51,7 +61,7 @@ class AdaptiveIntentLearner(
     )
 
     fun loadProfile(newProfile: AdaptiveProfile) {
-        profile = newProfile
+        profile = sanitizeProfile(newProfile)
     }
 
     fun resetProfile(baseAngleDeg: Float = baseSensitivityDeg): AdaptiveProfile {
@@ -59,6 +69,7 @@ class AdaptiveIntentLearner(
         lastScrollDirection = null
         pendingConfirmation = null
         lastNearMissTimeMs = -10_000L
+        lastNearMissDir = null
         prevRestingPitch = null
         val horizBase = (baseAngleDeg + 2.5f).coerceIn(GazeSettings.MIN_ANGLE_DEG, GazeSettings.MAX_ANGLE_DEG)
         profile = AdaptiveProfile(
@@ -70,25 +81,53 @@ class AdaptiveIntentLearner(
         return profile
     }
 
-    fun effectiveUpThresholdDeg(): Float = blendWithNoiseFloor(profile.upThresholdDeg, baseSensitivityDeg)
+    fun effectiveUpThresholdDeg(
+        envMode: EnvironmentMode = EnvironmentMode.PADRAO_ESTAVEL,
+        motionJitter: Float = 0f
+    ): Float = blendWithContext(profile.upThresholdDeg, baseSensitivityDeg, envMode, motionJitter)
 
-    fun effectiveDownThresholdDeg(): Float = blendWithNoiseFloor(profile.downThresholdDeg, baseSensitivityDeg)
+    fun effectiveDownThresholdDeg(
+        envMode: EnvironmentMode = EnvironmentMode.PADRAO_ESTAVEL,
+        motionJitter: Float = 0f
+    ): Float = blendWithContext(profile.downThresholdDeg, baseSensitivityDeg, envMode, motionJitter)
 
-    fun effectiveLeftThresholdDeg(): Float = blendWithNoiseFloor(
+    fun effectiveLeftThresholdDeg(
+        envMode: EnvironmentMode = EnvironmentMode.PADRAO_ESTAVEL,
+        motionJitter: Float = 0f
+    ): Float = blendWithContext(
         profile.leftThresholdDeg,
-        (baseSensitivityDeg + 2.5f).coerceAtMost(GazeSettings.MAX_ANGLE_DEG)
+        (baseSensitivityDeg + 2.5f).coerceAtMost(GazeSettings.MAX_ANGLE_DEG),
+        envMode,
+        motionJitter
     )
 
-    fun effectiveRightThresholdDeg(): Float = blendWithNoiseFloor(
+    fun effectiveRightThresholdDeg(
+        envMode: EnvironmentMode = EnvironmentMode.PADRAO_ESTAVEL,
+        motionJitter: Float = 0f
+    ): Float = blendWithContext(
         profile.rightThresholdDeg,
-        (baseSensitivityDeg + 2.5f).coerceAtMost(GazeSettings.MAX_ANGLE_DEG)
+        (baseSensitivityDeg + 2.5f).coerceAtMost(GazeSettings.MAX_ANGLE_DEG),
+        envMode,
+        motionJitter
     )
 
-    private fun blendWithNoiseFloor(learnedDeg: Float, sliderBaseDeg: Float): Float {
+    private fun blendWithContext(
+        learnedDeg: Float,
+        sliderBaseDeg: Float,
+        envMode: EnvironmentMode,
+        motionJitter: Float
+    ): Float {
         if (!enabled) return sliderBaseDeg
-        val noiseFloor = (profile.restingJitterDeg * 2.3f).coerceIn(3.5f, 12.0f)
-        val blended = sliderBaseDeg * 0.40f + learnedDeg * 0.60f
-        return maxOf(blended, noiseFloor).coerceIn(GazeSettings.MIN_ANGLE_DEG, GazeSettings.MAX_ANGLE_DEG)
+        val noiseFloor = (profile.restingJitterDeg * 2.3f).coerceIn(3.5f, 12.5f)
+        val envMargin = when (envMode) {
+            EnvironmentMode.EM_MOVIMENTO -> (1.1f + motionJitter * 0.9f).coerceAtMost(3.2f)
+            EnvironmentMode.ESTACIONARIO_LEITURA -> 0.45f
+            else -> 0f
+        }
+        // Corrections shift personal profile more strongly -> 68% learned / 32% base slider
+        val blended = sliderBaseDeg * 0.32f + learnedDeg * 0.68f + envMargin
+        return maxOf(blended, noiseFloor + envMargin)
+            .coerceIn(GazeSettings.MIN_ANGLE_DEG, GazeSettings.MAX_ANGLE_DEG)
     }
 
     fun effectiveLeftOpenThreshold(): Float {
@@ -101,13 +140,27 @@ class AdaptiveIntentLearner(
         return (profile.rightOpenBaseline * 0.70f).coerceIn(0.42f, 0.65f)
     }
 
-    fun effectiveWinkClosedThreshold(): Float {
-        return if (enabled) profile.winkClosedThreshold.coerceIn(0.20f, 0.42f) else 0.30f
+    fun effectiveWinkClosedThreshold(ambientLuma: Float = 0.55f): Float {
+        if (!enabled) return 0.30f
+        // In dim lighting, eye-open probability drops slightly; relax closed gate gently
+        val lowLightAdjust = if (ambientLuma < 0.25f) 0.03f else 0f
+        return (profile.winkClosedThreshold + lowLightAdjust).coerceIn(0.20f, 0.44f)
     }
 
-    fun effectiveWinkHoldMs(): Long {
-        return if (enabled) profile.winkHoldMs.coerceIn(95L, 210L) else 130L
+    fun effectiveWinkHoldMs(
+        ambientLuma: Float = 0.55f,
+        envMode: EnvironmentMode = EnvironmentMode.PADRAO_ESTAVEL
+    ): Long {
+        if (!enabled) return 130L
+        val extraMs = when {
+            envMode == EnvironmentMode.EM_MOVIMENTO -> 20L
+            ambientLuma < 0.25f -> 15L
+            else -> 0L
+        }
+        return (profile.winkHoldMs + extraMs).coerceIn(95L, 230L)
     }
+
+    fun effectiveVelocityBoost(): Float = if (enabled) profile.velocitySensitivityBoost else 1.0f
 
     fun observeRestingFrame(
         timestampMs: Long,
@@ -157,26 +210,15 @@ class AdaptiveIntentLearner(
         val prevDir = lastScrollDirection
         val elapsedSinceLast = timestampMs - lastScrollTimeMs
 
-        if (prevDir != null && prevDir.opposite() == direction && elapsedSinceLast in 1L..2200L) {
+        // Reverse gaze scroll within 2.5s = high-priority user correction!
+        if (prevDir != null && prevDir.opposite() == direction && elapsedSinceLast in 1L..2500L) {
             pendingConfirmation = null
-            profile = when (prevDir) {
-                ScrollDirection.UP -> profile.copy(
-                    upThresholdDeg = (profile.upThresholdDeg + 0.9f).coerceAtMost(GazeSettings.MAX_ANGLE_DEG),
-                    correctionCount = profile.correctionCount + 1
-                )
-                ScrollDirection.DOWN -> profile.copy(
-                    downThresholdDeg = (profile.downThresholdDeg + 0.9f).coerceAtMost(GazeSettings.MAX_ANGLE_DEG),
-                    correctionCount = profile.correctionCount + 1
-                )
-                ScrollDirection.LEFT -> profile.copy(
-                    leftThresholdDeg = (profile.leftThresholdDeg + 0.9f).coerceAtMost(GazeSettings.MAX_ANGLE_DEG),
-                    correctionCount = profile.correctionCount + 1
-                )
-                ScrollDirection.RIGHT -> profile.copy(
-                    rightThresholdDeg = (profile.rightThresholdDeg + 0.9f).coerceAtMost(GazeSettings.MAX_ANGLE_DEG),
-                    correctionCount = profile.correctionCount + 1
-                )
-            }
+            profile = applyThresholdPenalty(
+                targetDir = prevDir,
+                deltaDeg = 1.15f,
+                velocityDelta = -0.04f,
+                summary = "Correção ${dirLabel(prevDir)} (+1.2°)"
+            )
             lastScrollDirection = null
             lastScrollTimeMs = timestampMs
             return true
@@ -188,30 +230,79 @@ class AdaptiveIntentLearner(
         return false
     }
 
+    /**
+     * Learns directly from real manual touch interventions detected by AccessibilityService:
+     * - User manually scrolling opposite to GazeScroll -> strong penalty against false trigger
+     * - User manually scrolling right after a near-miss -> lowers threshold to capture missed intent
+     * - User tapping Back/Undo right after a wink click -> tightens wink guard
+     */
+    fun onManualCorrectionDetected(
+        timestampMs: Long,
+        type: ManualCorrectionType,
+        direction: ScrollDirection?
+    ): Boolean {
+        if (!enabled) return false
+
+        return when (type) {
+            ManualCorrectionType.OPPOSITE_MANUAL_SCROLL -> {
+                pendingConfirmation = null
+                val targetDir = direction ?: lastScrollDirection ?: return false
+                profile = applyThresholdPenalty(
+                    targetDir = targetDir,
+                    deltaDeg = 1.45f,
+                    velocityDelta = -0.06f,
+                    summary = "Toque corrigiu ${dirLabel(targetDir)} (+1.5°)"
+                )
+                lastScrollDirection = null
+                true
+            }
+
+            ManualCorrectionType.MISSED_INTENT_MANUAL_SCROLL -> {
+                val recentDir = direction ?: lastNearMissDir
+                if (recentDir != null && (timestampMs - lastNearMissTimeMs) <= 4500L) {
+                    val lowered = (thresholdFor(recentDir) - 0.65f)
+                        .coerceAtLeast(GazeSettings.MIN_ANGLE_DEG)
+                    profile = copyWithThreshold(recentDir, lowered).copy(
+                        velocitySensitivityBoost = (profile.velocitySensitivityBoost + 0.03f)
+                            .coerceIn(0.75f, 1.35f),
+                        correctionCount = profile.correctionCount + 1,
+                        lastCorrectionSummary = "Intenção captada ${dirLabel(recentDir)} (-0.7°)"
+                    )
+                    lastNearMissDir = null
+                    true
+                } else {
+                    false
+                }
+            }
+
+            ManualCorrectionType.BACK_OR_UNDO_AFTER_CLICK -> {
+                val newHold = (profile.winkHoldMs + 16L).coerceIn(95L, 210L)
+                val newClosed = (profile.winkClosedThreshold - 0.02f).coerceIn(0.20f, 0.40f)
+                profile = profile.copy(
+                    winkHoldMs = newHold,
+                    winkClosedThreshold = newClosed,
+                    correctionCount = profile.correctionCount + 1,
+                    lastCorrectionSummary = "Piscada protegida (${newHold}ms)"
+                )
+                true
+            }
+        }
+    }
+
     fun onNearMissGesture(
         timestampMs: Long,
         direction: ScrollDirection,
         peakAbsDeltaDeg: Float
     ): Boolean {
         if (!enabled) return false
+        lastNearMissDir = direction
         if (timestampMs - lastNearMissTimeMs < 1500L) return false
         lastNearMissTimeMs = timestampMs
 
-        val currentThreshold = when (direction) {
-            ScrollDirection.UP -> profile.upThresholdDeg
-            ScrollDirection.DOWN -> profile.downThresholdDeg
-            ScrollDirection.LEFT -> profile.leftThresholdDeg
-            ScrollDirection.RIGHT -> profile.rightThresholdDeg
-        }
-
+        val currentThreshold = thresholdFor(direction)
         if (peakAbsDeltaDeg >= currentThreshold * 0.68f && peakAbsDeltaDeg < currentThreshold) {
             val nudged = (currentThreshold - 0.45f).coerceAtLeast(GazeSettings.MIN_ANGLE_DEG)
-            profile = when (direction) {
-                ScrollDirection.UP -> profile.copy(upThresholdDeg = nudged)
-                ScrollDirection.DOWN -> profile.copy(downThresholdDeg = nudged)
-                ScrollDirection.LEFT -> profile.copy(leftThresholdDeg = nudged)
-                ScrollDirection.RIGHT -> profile.copy(rightThresholdDeg = nudged)
-            }
+            profile = copyWithThreshold(direction, nudged)
             return true
         }
         return false
@@ -224,11 +315,11 @@ class AdaptiveIntentLearner(
         if (!enabled) return false
 
         val targetClosed = (closedEyeProb + 0.14f).coerceIn(0.22f, 0.40f)
-        val newClosed = (profile.winkClosedThreshold * 0.82f + targetClosed * 0.18f)
+        val newClosed = (profile.winkClosedThreshold * 0.85f + targetClosed * 0.15f)
             .coerceIn(0.22f, 0.40f)
 
         val targetHold = (holdDurationMs * 0.85f).toLong().coerceIn(95L, 200L)
-        val newHold = ((profile.winkHoldMs * 0.82f) + (targetHold * 0.18f)).toLong()
+        val newHold = ((profile.winkHoldMs * 0.85f) + (targetHold * 0.15f)).toLong()
             .coerceIn(95L, 200L)
 
         profile = profile.copy(
@@ -239,10 +330,6 @@ class AdaptiveIntentLearner(
         return true
     }
 
-    /**
-     * Learns subtle gaze-to-UI target alignment bias whenever a wink click snaps to a nearby
-     * accessible UI control on the touchscreen.
-     */
     fun onHeatmapSnapAdjustment(
         rawGazeNormX: Float,
         rawGazeNormY: Float,
@@ -252,14 +339,29 @@ class AdaptiveIntentLearner(
         if (!enabled) return false
         val errX = (snappedNormX - rawGazeNormX).coerceIn(-0.18f, 0.18f)
         val errY = (snappedNormY - rawGazeNormY).coerceIn(-0.18f, 0.18f)
-        val newBiasX = (profile.gazeBiasNormX + errX * 0.22f).coerceIn(-0.18f, 0.18f)
-        val newBiasY = (profile.gazeBiasNormY + errY * 0.22f).coerceIn(-0.18f, 0.18f)
+        val newBiasX = (profile.gazeBiasNormX + errX * 0.28f).coerceIn(-0.18f, 0.18f)
+        val newBiasY = (profile.gazeBiasNormY + errY * 0.28f).coerceIn(-0.18f, 0.18f)
+
+        val updatedGrid = reinforceSpatialCell(
+            grid = profile.spatialPriorGrid,
+            normX = snappedNormX,
+            normY = snappedNormY,
+            amount = 0.18f
+        )
+
         profile = profile.copy(
             gazeBiasNormX = newBiasX,
             gazeBiasNormY = newBiasY,
+            spatialPriorGrid = updatedGrid,
+            lastCorrectionSummary = "Mira ajustada (${String.format("%+.2f", newBiasX)}, ${String.format("%+.2f", newBiasY)})",
             confirmedGesturesCount = profile.confirmedGesturesCount + 1
         )
         return true
+    }
+
+    fun spatialPriorAt(normX: Float, normY: Float): Float {
+        val idx = spatialCellIndex(normX, normY)
+        return profile.spatialPriorGrid.getOrElse(idx) { 0f }
     }
 
     fun flushPendingConfirmation(timestampMs: Long): Boolean {
@@ -269,34 +371,91 @@ class AdaptiveIntentLearner(
 
     private fun checkPendingConfirmation(timestampMs: Long): Boolean {
         val pending = pendingConfirmation ?: return false
-        if (timestampMs - pending.timestampMs < 2400L) return false
+        if (timestampMs - pending.timestampMs < 2500L) return false
 
         pendingConfirmation = null
         val targetThreshold = (pending.peakDeltaDeg * 0.72f)
             .coerceIn(GazeSettings.MIN_ANGLE_DEG, GazeSettings.MAX_ANGLE_DEG)
 
-        profile = when (pending.direction) {
-            ScrollDirection.UP -> profile.copy(
-                upThresholdDeg = (profile.upThresholdDeg * 0.82f + targetThreshold * 0.18f)
-                    .coerceIn(GazeSettings.MIN_ANGLE_DEG, GazeSettings.MAX_ANGLE_DEG),
-                confirmedGesturesCount = profile.confirmedGesturesCount + 1
-            )
-            ScrollDirection.DOWN -> profile.copy(
-                downThresholdDeg = (profile.downThresholdDeg * 0.82f + targetThreshold * 0.18f)
-                    .coerceIn(GazeSettings.MIN_ANGLE_DEG, GazeSettings.MAX_ANGLE_DEG),
-                confirmedGesturesCount = profile.confirmedGesturesCount + 1
-            )
-            ScrollDirection.LEFT -> profile.copy(
-                leftThresholdDeg = (profile.leftThresholdDeg * 0.82f + targetThreshold * 0.18f)
-                    .coerceIn(GazeSettings.MIN_ANGLE_DEG, GazeSettings.MAX_ANGLE_DEG),
-                confirmedGesturesCount = profile.confirmedGesturesCount + 1
-            )
-            ScrollDirection.RIGHT -> profile.copy(
-                rightThresholdDeg = (profile.rightThresholdDeg * 0.82f + targetThreshold * 0.18f)
-                    .coerceIn(GazeSettings.MIN_ANGLE_DEG, GazeSettings.MAX_ANGLE_DEG),
-                confirmedGesturesCount = profile.confirmedGesturesCount + 1
-            )
-        }
+        val current = thresholdFor(pending.direction)
+        // Passive confirmation weight is intentionally gentler (12%) than correction weight
+        val updated = (current * 0.88f + targetThreshold * 0.12f)
+            .coerceIn(GazeSettings.MIN_ANGLE_DEG, GazeSettings.MAX_ANGLE_DEG)
+
+        profile = copyWithThreshold(pending.direction, updated).copy(
+            confirmedGesturesCount = profile.confirmedGesturesCount + 1
+        )
         return true
+    }
+
+    private fun applyThresholdPenalty(
+        targetDir: ScrollDirection,
+        deltaDeg: Float,
+        velocityDelta: Float,
+        summary: String
+    ): AdaptiveProfile {
+        val raised = (thresholdFor(targetDir) + deltaDeg)
+            .coerceIn(GazeSettings.MIN_ANGLE_DEG, GazeSettings.MAX_ANGLE_DEG)
+        return copyWithThreshold(targetDir, raised).copy(
+            velocitySensitivityBoost = (profile.velocitySensitivityBoost + velocityDelta)
+                .coerceIn(0.75f, 1.35f),
+            correctionCount = profile.correctionCount + 1,
+            lastCorrectionSummary = summary
+        )
+    }
+
+    private fun thresholdFor(direction: ScrollDirection): Float = when (direction) {
+        ScrollDirection.UP -> profile.upThresholdDeg
+        ScrollDirection.DOWN -> profile.downThresholdDeg
+        ScrollDirection.LEFT -> profile.leftThresholdDeg
+        ScrollDirection.RIGHT -> profile.rightThresholdDeg
+    }
+
+    private fun copyWithThreshold(direction: ScrollDirection, value: Float): AdaptiveProfile =
+        when (direction) {
+            ScrollDirection.UP -> profile.copy(upThresholdDeg = value)
+            ScrollDirection.DOWN -> profile.copy(downThresholdDeg = value)
+            ScrollDirection.LEFT -> profile.copy(leftThresholdDeg = value)
+            ScrollDirection.RIGHT -> profile.copy(rightThresholdDeg = value)
+        }
+
+    private fun reinforceSpatialCell(
+        grid: List<Float>,
+        normX: Float,
+        normY: Float,
+        amount: Float
+    ): List<Float> {
+        val targetIdx = spatialCellIndex(normX, normY)
+        return List(AdaptiveProfile.SPATIAL_GRID_CELLS) { idx ->
+            val prev = grid.getOrElse(idx) { 0f }
+            val decayed = prev * 0.96f
+            if (idx == targetIdx) (decayed + amount).coerceIn(0f, 1f) else decayed
+        }
+    }
+
+    private fun spatialCellIndex(normX: Float, normY: Float): Int {
+        val col = (normX.coerceIn(0f, 0.999f) * AdaptiveProfile.SPATIAL_COLS).toInt()
+        val row = (normY.coerceIn(0f, 0.999f) * AdaptiveProfile.SPATIAL_ROWS).toInt()
+        return (row * AdaptiveProfile.SPATIAL_COLS + col)
+            .coerceIn(0, AdaptiveProfile.SPATIAL_GRID_CELLS - 1)
+    }
+
+    private fun dirLabel(direction: ScrollDirection): String = when (direction) {
+        ScrollDirection.UP -> "↑"
+        ScrollDirection.DOWN -> "↓"
+        ScrollDirection.LEFT -> "←"
+        ScrollDirection.RIGHT -> "→"
+    }
+
+    private fun sanitizeProfile(raw: AdaptiveProfile): AdaptiveProfile {
+        val sanitizedGrid = if (raw.spatialPriorGrid.size == AdaptiveProfile.SPATIAL_GRID_CELLS) {
+            raw.spatialPriorGrid.map { it.coerceIn(0f, 1f) }
+        } else {
+            List(AdaptiveProfile.SPATIAL_GRID_CELLS) { 0f }
+        }
+        return raw.copy(
+            velocitySensitivityBoost = raw.velocitySensitivityBoost.coerceIn(0.75f, 1.35f),
+            spatialPriorGrid = sanitizedGrid
+        )
     }
 }

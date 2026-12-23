@@ -234,6 +234,8 @@ fun GazeScrollScreen(
 
                 HorizonCard(uiState = uiState)
 
+                ContextSignalsCard(uiState = uiState)
+
                 PermissionsCard(
                     uiState = uiState,
                     onRequestCamera = onRequestCamera,
@@ -382,6 +384,125 @@ private fun HorizonCard(uiState: GazeMainUiState) {
                 deltaYawDeg = telemetry.deltaYawDeg,
                 thresholdDeg = uiState.settings.angleSensitivityDeg,
                 accentColor = statusColor
+            )
+        }
+    }
+}
+
+@Composable
+private fun ContextSignalsCard(uiState: GazeMainUiState) {
+    val telemetry = uiState.telemetry
+    val profile = uiState.adaptiveProfile
+    val cam = telemetry.cameraSignals
+    val wifi = telemetry.wifiContext
+    val sensors = telemetry.deviceSensors
+    val beh = telemetry.behavioralContext
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.context_card_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceVariant
+                ) {
+                    Text(
+                        text = telemetry.environmentMode.labelPt,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                SignalMiniTile(
+                    label = "Câmera & Luz",
+                    value = "${(cam.ambientLuma * 100).roundToInt()}% • ${String.format("%+.0f", cam.headRollDeg)}°",
+                    modifier = Modifier.weight(1f)
+                )
+                SignalMiniTile(
+                    label = "Postura",
+                    value = sensors.posture.labelPt,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                SignalMiniTile(
+                    label = "Wi-Fi Local",
+                    value = if (wifi.wifiConnected && wifi.rssiDbm > -120) {
+                        "${wifi.transportLabel} (${wifi.rssiDbm}dBm)"
+                    } else {
+                        wifi.transportLabel
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+                SignalMiniTile(
+                    label = "Comportamento",
+                    value = "${beh.appCategory.labelPt} • ${profile.correctionCount} corr.",
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            if (profile.lastCorrectionSummary.isNotBlank()) {
+                Text(
+                    text = "Última adaptação: ${profile.lastCorrectionSummary}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SignalMiniTile(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = MaterialTheme.shapes.small,
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface
             )
         }
     }
@@ -674,7 +795,7 @@ private fun CalibrationCard(
                     "↑${String.format("%.1f", adaptiveProfile.upThresholdDeg)}° " +
                         "↓${String.format("%.1f", adaptiveProfile.downThresholdDeg)}° " +
                         "↔${String.format("%.1f", (adaptiveProfile.leftThresholdDeg + adaptiveProfile.rightThresholdDeg) * 0.5f)}° • " +
-                        "${adaptiveProfile.totalSamples} amostras"
+                        "${adaptiveProfile.correctionCount} correções / ${adaptiveProfile.confirmedGesturesCount} conf."
                 } else {
                     stringResource(R.string.toggle_adaptive_desc)
                 },

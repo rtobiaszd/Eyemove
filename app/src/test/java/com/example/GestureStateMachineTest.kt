@@ -119,4 +119,40 @@ class GestureStateMachineTest {
         val trigger = sm.evaluate(4400L, 30f, 0.9f)
         assertEquals(ScrollDirection.UP, trigger.triggeredScroll)
     }
+
+    @Test
+    fun `fast intentional velocity flick triggers near threshold while slow drift does not`() {
+        val sm = GestureStateMachine().apply {
+            angleThresholdDeg = 10.0f
+            cooldownMs = 900L
+            velocitySensitivityBoost = 1.15f
+        }
+
+        // Slow drift to 7.8 deg over 250ms (~31 deg/s, below gate) -> no trigger
+        sm.evaluate(0L, 0f, 0.9f)
+        sm.evaluate(150L, 3.8f, 0.9f)
+        val slow = sm.evaluate(400L, 7.8f, 0.9f)
+        assertNull(slow.triggeredScroll)
+
+        // Reset and simulate fast intentional flick from 0 -> 8.0 deg in 60ms (~133 deg/s)
+        sm.reset()
+        sm.evaluate(0L, 0f, 0.9f)
+        val fast = sm.evaluate(60L, 8.0f, 0.9f)
+        assertEquals(ScrollDirection.UP, fast.triggeredScroll)
+    }
+
+    @Test
+    fun `camera signal extractor measures ambient luminance and scene motion energy`() {
+        val extractor = com.example.vision.CameraSignalExtractor()
+        val darkStill = FloatArray(108) { 0.15f }
+        val brightMoving = FloatArray(108) { idx -> if (idx % 2 == 0) 0.90f else 0.50f }
+
+        val first = extractor.evaluateGrid(darkStill)
+        val second = extractor.evaluateGrid(brightMoving)
+
+        assert(first.ambientLuma < 0.55f)
+        assert(second.ambientLuma > first.ambientLuma)
+        assert(second.sceneMotionEnergy > 0.10f)
+        assert(second.centerContrast > 0.25f)
+    }
 }

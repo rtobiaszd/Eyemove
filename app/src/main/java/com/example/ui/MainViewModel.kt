@@ -10,6 +10,7 @@ import android.text.TextUtils
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.context.LocalContextCollector
 import com.example.data.GazeSettings
 import com.example.data.GazeSettingsRepository
 import com.example.service.AutoScrollAccessibilityService
@@ -45,6 +46,7 @@ data class GazeMainUiState(
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val settingsRepository = GazeSettingsRepository(application.applicationContext)
+    private val contextCollector = LocalContextCollector(application.applicationContext)
     private val permissionsFlow = MutableStateFlow(readPermissions(application.applicationContext))
 
     val uiState: StateFlow<GazeMainUiState> = combine(
@@ -77,6 +79,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshPermissions() {
         permissionsFlow.value = readPermissions(getApplication<Application>().applicationContext)
+        if (!GazeEngineBus.telemetry.value.isServiceRunning) {
+            contextCollector.snapshotOnce()
+        }
     }
 
     fun onAngleSensitivityChanged(angleDeg: Float) {

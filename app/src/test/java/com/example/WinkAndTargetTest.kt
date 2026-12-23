@@ -6,7 +6,9 @@ import com.example.service.AccessibilityTargetMatcher
 import com.example.vision.WinkAction
 import com.example.vision.WinkDetector
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -20,23 +22,19 @@ class WinkAndTargetTest {
     fun `right eye wink triggers RIGHT_LIKE_OR_CLOSE after hold`() {
         val detector = WinkDetector()
 
-        // Both open
         assertNull(detector.evaluate(0L, 0.90f, 0.90f))
-        // Right closes, left open -> hold begins
         assertNull(detector.evaluate(100L, 0.88f, 0.12f))
-        // Held >= 130ms -> triggers right wink
         assertEquals(WinkAction.RIGHT_LIKE_OR_CLOSE, detector.evaluate(250L, 0.86f, 0.10f))
-        // Still held -> does not double fire
         assertNull(detector.evaluate(350L, 0.86f, 0.10f))
     }
 
     @Test
-    fun `left eye wink triggers LEFT_SHARE_OR_CLOSE after hold`() {
+    fun `left eye wink triggers LEFT_CLICK_OR_CLOSE after hold`() {
         val detector = WinkDetector()
 
         assertNull(detector.evaluate(0L, 0.90f, 0.90f))
         assertNull(detector.evaluate(100L, 0.10f, 0.88f))
-        assertEquals(WinkAction.LEFT_SHARE_OR_CLOSE, detector.evaluate(250L, 0.12f, 0.85f))
+        assertEquals(WinkAction.LEFT_CLICK_OR_CLOSE, detector.evaluate(250L, 0.12f, 0.85f))
     }
 
     @Test
@@ -94,7 +92,7 @@ class WinkAndTargetTest {
             screenHeight = 2400
         )
         val leftTarget = AccessibilityTargetMatcher.findBestTarget(
-            action = WinkAction.LEFT_SHARE_OR_CLOSE,
+            action = WinkAction.LEFT_CLICK_OR_CLOSE,
             candidates = listOf(likeNode, skipAdNode, shareNode),
             screenWidth = 1080,
             screenHeight = 2400
@@ -105,7 +103,7 @@ class WinkAndTargetTest {
     }
 
     @Test
-    fun `matcher picks Like on right wink and Enviar on left wink without Like`() {
+    fun `left wink no longer triggers Share and uses gaze cursor instead of Like`() {
         val likeNode = AccessibilityCandidate(
             text = "",
             contentDescription = "Amei",
@@ -131,15 +129,20 @@ class WinkAndTargetTest {
             screenWidth = 1080,
             screenHeight = 2400
         )
-        val leftTarget = AccessibilityTargetMatcher.findBestTarget(
-            action = WinkAction.LEFT_SHARE_OR_CLOSE,
+        // Gaze at center (540, 1200) is far from sendNode (980, 1460) and likeNode (980, 1160)
+        val leftResolution = AccessibilityTargetMatcher.resolveTarget(
+            action = WinkAction.LEFT_CLICK_OR_CLOSE,
             candidates = listOf(likeNode, sendNode),
             screenWidth = 1080,
-            screenHeight = 2400
+            screenHeight = 2400,
+            gazeNormX = 0.50f,
+            gazeNormY = 0.50f,
+            heatmapSnapRadiusPx = 220f
         )
 
         assertEquals(likeNode, rightTarget)
-        assertEquals(sendNode, leftTarget)
+        assertNull(leftResolution.candidate)
+        assertFalse(leftResolution.isHeatmapSnap)
     }
 
     @Test
@@ -164,7 +167,7 @@ class WinkAndTargetTest {
         )
 
         val resolution = AccessibilityTargetMatcher.resolveTarget(
-            action = WinkAction.LEFT_SHARE_OR_CLOSE,
+            action = WinkAction.LEFT_CLICK_OR_CLOSE,
             candidates = listOf(topButton, nearbyItem),
             screenWidth = 1080,
             screenHeight = 2400,
@@ -174,6 +177,6 @@ class WinkAndTargetTest {
         )
 
         assertEquals(nearbyItem, resolution.candidate)
-        assertEquals(true, resolution.isHeatmapSnap)
+        assertTrue(resolution.isHeatmapSnap)
     }
 }

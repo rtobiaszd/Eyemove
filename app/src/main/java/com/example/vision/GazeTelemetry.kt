@@ -21,7 +21,7 @@ enum class ScrollDirection {
 
 enum class WinkAction {
     RIGHT_LIKE_OR_CLOSE,
-    LEFT_SHARE_OR_CLOSE
+    LEFT_CLICK_OR_CLOSE
 }
 
 enum class OverlayStatus {
@@ -34,6 +34,70 @@ enum class OverlayStatus {
     RIGHT_WINK_TRIGGERED,
     LEFT_WINK_TRIGGERED,
     PAUSED
+}
+
+enum class DevicePosture(val labelPt: String) {
+    VERT_MAO("Na mão"),
+    INCLINADO("Inclinado"),
+    DEITADO_SUPINO("Deitado"),
+    DEITADO_LATERAL("De lado"),
+    MESA_PLANO("Na mesa")
+}
+
+enum class AppCategory(val labelPt: String) {
+    VIDEO("Vídeo/Reels"),
+    SOCIAL("Rede Social"),
+    LEITURA_WEB("Leitura/Web"),
+    GERAL("Uso Geral")
+}
+
+enum class EnvironmentMode(val labelPt: String) {
+    PADRAO_ESTAVEL("Ambiente estável"),
+    ESTACIONARIO_VIDEO("Foco em vídeo"),
+    ESTACIONARIO_LEITURA("Modo leitura"),
+    NOTURNO_REPOUSO("Repouso/Pouca luz"),
+    EM_MOVIMENTO("Em movimento")
+}
+
+data class CameraImageSignals(
+    val ambientLuma: Float = 0.55f,
+    val sceneMotionEnergy: Float = 0f,
+    val centerContrast: Float = 0.5f,
+    val faceDistanceScore: Float = 0.35f,
+    val headRollDeg: Float = 0f,
+    val angularVelocityDegPerSec: Float = 0f,
+    val intentConfidence: Float = 0f
+)
+
+data class WifiContextSnapshot(
+    val wifiEnabled: Boolean = false,
+    val wifiConnected: Boolean = false,
+    val transportLabel: String = "Offline",
+    val rssiDbm: Int = -127,
+    val frequencyMhz: Int = 0,
+    val linkSpeedMbps: Int = 0,
+    val signalStability: Float = 1.0f
+)
+
+data class DeviceSensorSnapshot(
+    val posture: DevicePosture = DevicePosture.VERT_MAO,
+    val handMotionJitter: Float = 0f,
+    val hardwareLux: Float = -1f
+)
+
+data class BehavioralContextSnapshot(
+    val activePackage: String = "",
+    val appCategory: AppCategory = AppCategory.GERAL,
+    val manualCorrectionsCount: Int = 0,
+    val manualScrollsObserved: Int = 0,
+    val lastCorrectionLabel: String = "",
+    val averageDwellMs: Long = 0L
+)
+
+enum class ManualCorrectionType {
+    OPPOSITE_MANUAL_SCROLL,
+    MISSED_INTENT_MANUAL_SCROLL,
+    BACK_OR_UNDO_AFTER_CLICK
 }
 
 data class GazeTelemetry(
@@ -55,12 +119,20 @@ data class GazeTelemetry(
     val actionCount: Int = 0,
     val lastDirection: ScrollDirection? = null,
     val lastWinkAction: WinkAction? = null,
-    val adaptiveProfile: AdaptiveProfile = AdaptiveProfile()
+    val adaptiveProfile: AdaptiveProfile = AdaptiveProfile(),
+    val cameraSignals: CameraImageSignals = CameraImageSignals(),
+    val wifiContext: WifiContextSnapshot = WifiContextSnapshot(),
+    val deviceSensors: DeviceSensorSnapshot = DeviceSensorSnapshot(),
+    val behavioralContext: BehavioralContextSnapshot = BehavioralContextSnapshot(),
+    val environmentMode: EnvironmentMode = EnvironmentMode.PADRAO_ESTAVEL
 )
 
 object GazeEngineBus {
     private val _telemetry = MutableStateFlow(GazeTelemetry())
     val telemetry: StateFlow<GazeTelemetry> = _telemetry.asStateFlow()
+
+    @Volatile
+    var onManualCorrectionListener: ((ManualCorrectionType, ScrollDirection?, String) -> Unit)? = null
 
     fun setServiceRunning(running: Boolean) {
         _telemetry.update {
@@ -108,10 +180,18 @@ object GazeEngineBus {
         deltaYawDeg: Float,
         gazeNormX: Float,
         gazeNormY: Float,
-        eyeOpenScore: Float
+        eyeOpenScore: Float,
+        cameraSignals: CameraImageSignals? = null
     ) {
         _telemetry.update { current ->
             val effectiveStatus = if (current.isPaused) OverlayStatus.PAUSED else status
+            val nextCamera = cameraSignals ?: current.cameraSignals
+            val env = classifyEnvironment(
+                camera = nextCamera,
+                wifi = current.wifiContext,
+                sensors = current.deviceSensors,
+                behavioral = current.behavioralContext
+            )
             current.copy(
                 overlayStatus = effectiveStatus,
                 currentPitchDeg = currentPitchDeg,
@@ -120,9 +200,75 @@ object GazeEngineBus {
                 deltaYawDeg = deltaYawDeg,
                 gazeNormX = gazeNormX,
                 gazeNormY = gazeNormY,
-                eyeOpenScore = eyeOpenScore
+                eyeOpenScore = eyeOpenScore,
+                cameraSignals = nextCamera,
+                environmentMode = env
             )
         }
+    }
+
+    fun updateDeviceAndWifiContext(
+        wifi: WifiContextSnapshot,
+        sensors: DeviceSensorSnapshot
+    ) {
+        _telemetry.update { current ->
+            val env = classifyEnvironment(
+                camera = current.cameraSignals,
+                wifi = wifi,
+                sensors = sensors,
+                behavioral = current.behavioralContext
+            )
+            current.copy(
+                wifiContext = wifi,
+                deviceSensors = sensors,
+                environmentMode = env
+            )
+        }
+    }
+
+    fun updateActiveAppContext(packageName: String, category: AppCategory) {
+        _telemetry.update { current ->
+            val nextBeh = current.behavioralContext.copy(
+                activePackage = packageName,
+                appCategory = category
+            )
+            val env = classifyEnvironment(
+                camera = current.cameraSignals,
+                wifi = current.wifiContext,
+                sensors = current.deviceSensors,
+                behavioral = nextBeh
+            )
+            current.copy(
+                behavioralContext = nextBeh,
+                environmentMode = env
+            )
+        }
+    }
+
+    fun recordManualScrollObserved() {
+        _telemetry.update { current ->
+            current.copy(
+                behavioralContext = current.behavioralContext.copy(
+                    manualScrollsObserved = current.behavioralContext.manualScrollsObserved + 1
+                )
+            )
+        }
+    }
+
+    fun recordManualCorrection(
+        type: ManualCorrectionType,
+        direction: ScrollDirection?,
+        label: String
+    ) {
+        _telemetry.update { current ->
+            current.copy(
+                behavioralContext = current.behavioralContext.copy(
+                    manualCorrectionsCount = current.behavioralContext.manualCorrectionsCount + 1,
+                    lastCorrectionLabel = label
+                )
+            )
+        }
+        onManualCorrectionListener?.invoke(type, direction, label)
     }
 
     fun recordScrollTriggered(direction: ScrollDirection) {
@@ -167,5 +313,26 @@ object GazeEngineBus {
 
     fun updateAdaptiveProfile(profile: AdaptiveProfile) {
         _telemetry.update { it.copy(adaptiveProfile = profile) }
+    }
+
+    fun classifyEnvironment(
+        camera: CameraImageSignals,
+        wifi: WifiContextSnapshot,
+        sensors: DeviceSensorSnapshot,
+        behavioral: BehavioralContextSnapshot
+    ): EnvironmentMode {
+        val unstableWifi = wifi.wifiConnected && wifi.signalStability < 0.55f
+        if (sensors.handMotionJitter > 1.25f || camera.sceneMotionEnergy > 0.14f || unstableWifi) {
+            return EnvironmentMode.EM_MOVIMENTO
+        }
+        val isDark = camera.ambientLuma < 0.28f || (sensors.hardwareLux in 0f..18f)
+        if (isDark || sensors.posture == DevicePosture.DEITADO_SUPINO || sensors.posture == DevicePosture.DEITADO_LATERAL) {
+            return EnvironmentMode.NOTURNO_REPOUSO
+        }
+        return when (behavioral.appCategory) {
+            AppCategory.VIDEO, AppCategory.SOCIAL -> EnvironmentMode.ESTACIONARIO_VIDEO
+            AppCategory.LEITURA_WEB -> EnvironmentMode.ESTACIONARIO_LEITURA
+            AppCategory.GERAL -> EnvironmentMode.PADRAO_ESTAVEL
+        }
     }
 }

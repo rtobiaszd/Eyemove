@@ -8,14 +8,18 @@ import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.util.Log
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import com.example.vision.AppCategory
 import com.example.vision.GazeEngineBus
+import com.example.vision.ManualCorrectionType
 import com.example.vision.ScrollDirection
 import com.example.vision.WinkAction
+import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.random.Random
 
@@ -50,9 +54,36 @@ object AccessibilityTargetMatcher {
         "com.snapchat.android"
     )
 
+    private val READING_BROWSER_PACKAGES = setOf(
+        "com.android.chrome",
+        "org.mozilla.firefox",
+        "com.microsoft.emmx",
+        "com.brave.browser",
+        "com.opera.browser",
+        "com.sec.android.app.sbrowser",
+        "com.amazon.kindle",
+        "com.google.android.apps.docs"
+    )
+
     fun isSocialVideoPackage(packageName: String): Boolean {
         val pkg = packageName.lowercase()
         return SOCIAL_VIDEO_PACKAGES.any { pkg.contains(it) }
+    }
+
+    fun classifyPackage(packageName: String): AppCategory {
+        val pkg = packageName.lowercase()
+        return when {
+            pkg.contains("youtube") || pkg.contains("musically") ||
+                pkg.contains("trill") || pkg.contains("aweme") ||
+                pkg.contains("kwai") || pkg.contains("gifmaker") ||
+                pkg.contains("netflix") || pkg.contains("twitch") -> AppCategory.VIDEO
+            pkg.contains("instagram") || pkg.contains("facebook") ||
+                pkg.contains("snapchat") || pkg.contains("twitter") ||
+                pkg.contains("whatsapp") || pkg.contains("reddit") -> AppCategory.SOCIAL
+            READING_BROWSER_PACKAGES.any { pkg.contains(it) } ||
+                pkg.contains("browser") || pkg.contains("reader") -> AppCategory.LEITURA_WEB
+            else -> AppCategory.GERAL
+        }
     }
 
     fun findBestTarget(
@@ -82,19 +113,19 @@ object AccessibilityTargetMatcher {
         gazeNormY: Float = 0.5f,
         heatmapSnapRadiusPx: Float = 260f
     ): WinkTargetResolution {
-        // Priority 1: Skip / Close Ad or Video Stream overlay on right side
+        // Priority 1: Skip / Close Ad or Video Stream overlay on right/corner side (both eyes)
         val adSkipCandidate = findBestAdSkipOrClose(candidates, screenWidth, screenHeight)
         if (adSkipCandidate != null) {
             return WinkTargetResolution(adSkipCandidate, isHeatmapSnap = false)
         }
 
-        // Priority 2: Social video action depending on Right (Like) vs Left (Share/Send)
-        val socialCandidate = when (action) {
-            WinkAction.RIGHT_LIKE_OR_CLOSE -> findBestLikeTarget(candidates, screenWidth)
-            WinkAction.LEFT_SHARE_OR_CLOSE -> findBestShareTarget(candidates, screenWidth)
-        }
-        if (socialCandidate != null) {
-            return WinkTargetResolution(socialCandidate, isHeatmapSnap = false)
+        // Priority 2: Right wink ONLY -> Like / Curtir / Amei in social video feeds
+        // Left wink intentionally does NOT Like or Share — it proceeds directly to gaze heatmap click!
+        if (action == WinkAction.RIGHT_LIKE_OR_CLOSE) {
+            val likeCandidate = findBestLikeTarget(candidates, screenWidth)
+            if (likeCandidate != null) {
+                return WinkTargetResolution(likeCandidate, isHeatmapSnap = false)
+            }
         }
 
         // Priority 3: Normal phone operation -> snap to clickable UI element near Gaze Heatmap cursor
@@ -148,7 +179,7 @@ object AccessibilityTargetMatcher {
             val cy = c.bounds.centerY()
             val onRightSide = cx >= screenWidth * 0.50f
             val inCornerZone = cx >= screenWidth * 0.62f &&
-                (cy <= heightBoundaryTop(screenHeight) || cy >= screenHeight * 0.62f)
+                (cy <= screenHeight * 0.30f || cy >= screenHeight * 0.62f)
 
             var score = 0
             when {
@@ -188,8 +219,6 @@ object AccessibilityTargetMatcher {
         }
         return best
     }
-
-    private fun heightBoundaryTop(screenHeight: Int): Float = screenHeight * 0.30f
 
     private fun findBestLikeTarget(
         candidates: List<AccessibilityCandidate>,
@@ -235,53 +264,26 @@ object AccessibilityTargetMatcher {
         }
         return best
     }
-
-    private fun findBestShareTarget(
-        candidates: List<AccessibilityCandidate>,
-        screenWidth: Int
-    ): AccessibilityCandidate? {
-        var best: AccessibilityCandidate? = null
-        var bestScore = 0
-
-        for (c in candidates) {
-            if (c.isEditable || !c.isClickable) continue
-            val combined = "${c.text} ${c.contentDescription} ${c.viewId}".lowercase()
-            if (combined.isBlank()) continue
-            if (combined.contains("curtir") ||
-                combined.contains("like") ||
-                combined.contains("amei")
-            ) {
-                continue
-            }
-
-            var score = 0
-            when {
-                combined.contains("enviar para") ||
-                    combined.contains("compartilhar") -> score += 95
-                combined.contains("share_button") ||
-                    combined.contains("btn_share") ||
-                    combined.contains("send_button") -> score += 95
-                combined.contains("enviar") ||
-                    combined.contains("share") ||
-                    combined.contains("send") ||
-                    combined.contains("encaminhar") -> score += 80
-            }
-
-            if (score > 0) {
-                if (c.bounds.centerX() >= screenWidth * 0.65f) score += 35
-                if (score > bestScore) {
-                    bestScore = score
-                    best = c
-                }
-            }
-        }
-        return best
-    }
 }
 
 class AutoScrollAccessibilityService : AccessibilityService() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    @Volatile
+    private var lastAutoScrollMs: Long = 0L
+
+    @Volatile
+    private var lastAutoScrollDir: ScrollDirection? = null
+
+    @Volatile
+    private var lastAutoClickMs: Long = 0L
+
+    @Volatile
+    private var lastScrollDeltaY: Int = 0
+
+    @Volatile
+    private var lastCorrectionReportMs: Long = 0L
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -291,7 +293,93 @@ class AutoScrollAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Node inspection occurs on demand during wink actions.
+        if (event == null) return
+        val now = SystemClock.elapsedRealtime()
+        val pkg = event.packageName?.toString().orEmpty()
+
+        when (event.eventType) {
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                if (pkg.isNotBlank() && pkg != packageName) {
+                    GazeEngineBus.updateActiveAppContext(
+                        packageName = pkg,
+                        category = AccessibilityTargetMatcher.classifyPackage(pkg)
+                    )
+                }
+            }
+
+            AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
+                // Ignore events caused directly by our own Accessibility gesture dispatch (~520ms window)
+                if ((now - lastAutoScrollMs) < 520L) return
+
+                GazeEngineBus.recordManualScrollObserved()
+                val dy = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    event.scrollDeltaY
+                } else {
+                    0
+                }
+                val dx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    event.scrollDeltaX
+                } else {
+                    0
+                }
+
+                val manualDir = when {
+                    abs(dy) >= abs(dx) && dy > 0 -> ScrollDirection.UP
+                    abs(dy) >= abs(dx) && dy < 0 -> ScrollDirection.DOWN
+                    dx > 0 -> ScrollDirection.LEFT
+                    dx < 0 -> ScrollDirection.RIGHT
+                    else -> null
+                }
+
+                val recentAutoDir = lastAutoScrollDir
+                val sinceAuto = now - lastAutoScrollMs
+                if (recentAutoDir != null && sinceAuto in 520L..3200L && (now - lastCorrectionReportMs) > 1200L) {
+                    if (manualDir != null && manualDir == recentAutoDir.opposite()) {
+                        lastCorrectionReportMs = now
+                        lastAutoScrollDir = null
+                        GazeEngineBus.recordManualCorrection(
+                            type = ManualCorrectionType.OPPOSITE_MANUAL_SCROLL,
+                            direction = recentAutoDir,
+                            label = "Toque corrigiu rolagem ${recentAutoDir.name}"
+                        )
+                    } else if (manualDir != null && manualDir == recentAutoDir) {
+                        // User scrolled more, confirming direction intent
+                        lastAutoScrollDir = null
+                    }
+                } else if (manualDir != null && (now - lastCorrectionReportMs) > 1500L) {
+                    // User manually scrolled while GazeScroll didn't trigger -> missed intent check
+                    lastCorrectionReportMs = now
+                    GazeEngineBus.recordManualCorrection(
+                        type = ManualCorrectionType.MISSED_INTENT_MANUAL_SCROLL,
+                        direction = manualDir,
+                        label = "Rolagem manual ${manualDir.name}"
+                    )
+                }
+                lastScrollDeltaY = dy
+            }
+
+            AccessibilityEvent.TYPE_VIEW_CLICKED -> {
+                if ((now - lastAutoClickMs) in 450L..2600L && (now - lastCorrectionReportMs) > 1200L) {
+                    val textJoined = buildString {
+                        event.text.forEach { append(it).append(' ') }
+                        event.contentDescription?.let { append(it) }
+                    }.lowercase()
+                    if (textJoined.contains("voltar") ||
+                        textJoined.contains("back") ||
+                        textJoined.contains("desfazer") ||
+                        textJoined.contains("undo") ||
+                        textJoined.contains("cancel")
+                    ) {
+                        lastCorrectionReportMs = now
+                        GazeEngineBus.recordManualCorrection(
+                            type = ManualCorrectionType.BACK_OR_UNDO_AFTER_CLICK,
+                            direction = null,
+                            label = "Usuário voltou após clique por piscada"
+                        )
+                    }
+                }
+            }
+        }
     }
 
     override fun onInterrupt() {
@@ -310,6 +398,9 @@ class AutoScrollAccessibilityService : AccessibilityService() {
         mainHandler.post {
             val (width, height) = getScreenDimensions()
             if (width <= 0 || height <= 0) return@post
+
+            lastAutoScrollMs = SystemClock.elapsedRealtime()
+            lastAutoScrollDir = direction
 
             val startX: Float
             val startY: Float
@@ -338,7 +429,6 @@ class AutoScrollAccessibilityService : AccessibilityService() {
                     controlY = (startY + endY) * 0.5f + Random.nextInt(-16, 17)
                 }
                 ScrollDirection.LEFT -> {
-                    // Looking left -> swipe right-to-left (82% -> 18%)
                     val cy = height * 0.5f
                     startY = (cy + Random.nextInt(-24, 25)).coerceIn(60f, height - 60f)
                     controlY = (cy + Random.nextInt(-18, 19)).coerceIn(60f, height - 60f)
@@ -348,7 +438,6 @@ class AutoScrollAccessibilityService : AccessibilityService() {
                     controlX = (startX + endX) * 0.5f + Random.nextInt(-16, 17)
                 }
                 ScrollDirection.RIGHT -> {
-                    // Looking right -> swipe left-to-right (18% -> 82%)
                     val cy = height * 0.5f
                     startY = (cy + Random.nextInt(-24, 25)).coerceIn(60f, height - 60f)
                     controlY = (cy + Random.nextInt(-18, 19)).coerceIn(60f, height - 60f)
@@ -384,6 +473,7 @@ class AutoScrollAccessibilityService : AccessibilityService() {
             val (width, height) = getScreenDimensions()
             if (width <= 0 || height <= 0) return@post
 
+            lastAutoClickMs = SystemClock.elapsedRealtime()
             val snapRadiusPx = 96f * resources.displayMetrics.density
             val candidates = collectWindowCandidates()
             val resolution = AccessibilityTargetMatcher.resolveTarget(
@@ -413,19 +503,19 @@ class AutoScrollAccessibilityService : AccessibilityService() {
                 return@post
             }
 
+            // Right wink in social video feeds still falls back to right-side Like position
             val activePkg = rootInActiveWindow?.packageName?.toString().orEmpty()
-            if (AccessibilityTargetMatcher.isSocialVideoPackage(activePkg)) {
+            if (action == WinkAction.RIGHT_LIKE_OR_CLOSE &&
+                AccessibilityTargetMatcher.isSocialVideoPackage(activePkg)
+            ) {
                 val fallbackX = width * 0.91f
-                val fallbackY = when (action) {
-                    WinkAction.RIGHT_LIKE_OR_CLOSE -> height * 0.56f
-                    WinkAction.LEFT_SHARE_OR_CLOSE -> height * 0.72f
-                }
+                val fallbackY = height * 0.56f
                 dispatchTap(fallbackX, fallbackY)
                 GazeEngineBus.recordHeatmapClick(fallbackX / width, fallbackY / height)
                 return@post
             }
 
-            // Normal phone operation fallback: tap directly on the marked gaze heatmap coordinate
+            // Normal phone operation / left wink: tap directly on the marked gaze heatmap coordinate
             val tapX = (gazeNormX * width).coerceIn(12f, width - 12f)
             val tapY = (gazeNormY * height).coerceIn(12f, height - 12f)
             dispatchTap(tapX, tapY)

@@ -1,6 +1,8 @@
 package com.example
 
 import com.example.vision.AdaptiveIntentLearner
+import com.example.vision.EnvironmentMode
+import com.example.vision.ManualCorrectionType
 import com.example.vision.ScrollDirection
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -13,7 +15,6 @@ class AdaptiveIntentLearnerTest {
         val learner = AdaptiveIntentLearner()
         val initialUp = learner.profile.upThresholdDeg
 
-        // User scrolls UP at t=1000, then immediately corrects DOWN at t=1800 (< 2200ms)
         learner.onScrollTriggered(1000L, ScrollDirection.UP, 9.0f)
         val corrected = learner.onScrollTriggered(1800L, ScrollDirection.DOWN, -9.5f)
 
@@ -23,11 +24,73 @@ class AdaptiveIntentLearnerTest {
     }
 
     @Test
+    fun `manual touch opposite scroll correction strongly penalizes direction and reduces velocity boost`() {
+        val learner = AdaptiveIntentLearner()
+        val initialDown = learner.profile.downThresholdDeg
+        val initialVelocityBoost = learner.profile.velocitySensitivityBoost
+
+        val corrected = learner.onManualCorrectionDetected(
+            timestampMs = 2000L,
+            type = ManualCorrectionType.OPPOSITE_MANUAL_SCROLL,
+            direction = ScrollDirection.DOWN
+        )
+
+        assertTrue(corrected)
+        assertTrue(learner.profile.downThresholdDeg >= initialDown + 1.4f)
+        assertTrue(learner.profile.velocitySensitivityBoost < initialVelocityBoost)
+        assertEquals(1, learner.profile.correctionCount)
+        assertTrue(learner.profile.lastCorrectionSummary.isNotBlank())
+    }
+
+    @Test
+    fun `manual scroll after near-miss captures missed user intent`() {
+        val learner = AdaptiveIntentLearner()
+        val initialUp = learner.profile.upThresholdDeg
+
+        // User made a near-miss glance (not enough to trigger) and then scrolled manually
+        learner.onNearMissGesture(1000L, ScrollDirection.UP, 6.2f)
+        val learned = learner.onManualCorrectionDetected(
+            timestampMs = 2200L,
+            type = ManualCorrectionType.MISSED_INTENT_MANUAL_SCROLL,
+            direction = ScrollDirection.UP
+        )
+
+        assertTrue(learned)
+        assertTrue(learner.profile.upThresholdDeg < initialUp)
+        assertEquals(1, learner.profile.correctionCount)
+    }
+
+    @Test
+    fun `manual back after wink click raises wink hold guard`() {
+        val learner = AdaptiveIntentLearner()
+        val initialHold = learner.profile.winkHoldMs
+        val initialClosed = learner.profile.winkClosedThreshold
+
+        val corrected = learner.onManualCorrectionDetected(
+            timestampMs = 3000L,
+            type = ManualCorrectionType.BACK_OR_UNDO_AFTER_CLICK,
+            direction = null
+        )
+
+        assertTrue(corrected)
+        assertTrue(learner.profile.winkHoldMs > initialHold)
+        assertTrue(learner.profile.winkClosedThreshold < initialClosed)
+    }
+
+    @Test
+    fun `moving environment raises effective scroll threshold to reject shake`() {
+        val learner = AdaptiveIntentLearner()
+        val steady = learner.effectiveUpThresholdDeg(EnvironmentMode.PADRAO_ESTAVEL, 0.2f)
+        val moving = learner.effectiveUpThresholdDeg(EnvironmentMode.EM_MOVIMENTO, 1.5f)
+
+        assertTrue(moving > steady)
+    }
+
+    @Test
     fun `confirmed gentle upward gestures adapt upThreshold downward smoothly`() {
         val learner = AdaptiveIntentLearner()
         val initialUp = learner.profile.upThresholdDeg
 
-        // Repeated confirmed UP gestures with comfortable 9.0 deg peak (target ~6.48 deg)
         var t = 1000L
         repeat(4) {
             learner.onScrollTriggered(t, ScrollDirection.UP, 9.0f)
@@ -83,7 +146,7 @@ class AdaptiveIntentLearnerTest {
     }
 
     @Test
-    fun `heatmap snap adjustment learns user screen gaze bias`() {
+    fun `heatmap snap adjustment learns user screen gaze bias and spatial grid`() {
         val learner = AdaptiveIntentLearner()
 
         val updated = learner.onHeatmapSnapAdjustment(
@@ -96,6 +159,7 @@ class AdaptiveIntentLearnerTest {
         assertTrue(updated)
         assertTrue(learner.profile.gazeBiasNormX > 0f)
         assertTrue(learner.profile.gazeBiasNormY < 0f)
+        assertTrue(learner.spatialPriorAt(0.52f, 0.45f) > 0f)
         assertEquals(1, learner.profile.confirmedGesturesCount)
     }
 }

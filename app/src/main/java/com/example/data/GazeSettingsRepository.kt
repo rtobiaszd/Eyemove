@@ -67,6 +67,9 @@ class GazeSettingsRepository(private val context: Context) {
         val LEARNED_BIAS_Y = floatPreferencesKey("learned_gaze_bias_y")
         val LEARNED_CONFIRMED_COUNT = intPreferencesKey("learned_confirmed_count")
         val LEARNED_CORRECTION_COUNT = intPreferencesKey("learned_correction_count")
+        val LEARNED_VELOCITY_BOOST = floatPreferencesKey("learned_velocity_boost")
+        val LEARNED_SPATIAL_GRID = androidx.datastore.preferences.core.stringPreferencesKey("learned_spatial_grid")
+        val LEARNED_CORRECTION_SUMMARY = androidx.datastore.preferences.core.stringPreferencesKey("learned_correction_summary")
     }
 
     val settingsFlow: Flow<GazeSettings> = context.gazeDataStore.data.map { prefs ->
@@ -89,6 +92,17 @@ class GazeSettingsRepository(private val context: Context) {
     }
 
     val adaptiveProfileFlow: Flow<AdaptiveProfile> = context.gazeDataStore.data.map { prefs ->
+        val rawGrid = prefs[Keys.LEARNED_SPATIAL_GRID].orEmpty()
+        val parsedGrid = if (rawGrid.isBlank()) {
+            List(AdaptiveProfile.SPATIAL_GRID_CELLS) { 0f }
+        } else {
+            val parts = rawGrid.split(',').mapNotNull { it.toFloatOrNull()?.coerceIn(0f, 1f) }
+            if (parts.size == AdaptiveProfile.SPATIAL_GRID_CELLS) {
+                parts
+            } else {
+                List(AdaptiveProfile.SPATIAL_GRID_CELLS) { 0f }
+            }
+        }
         AdaptiveProfile(
             upThresholdDeg = (prefs[Keys.LEARNED_UP_DEG]
                 ?: GazeSettings.DEFAULT_ANGLE_SENSITIVITY_DEG)
@@ -109,6 +123,9 @@ class GazeSettingsRepository(private val context: Context) {
             winkHoldMs = (prefs[Keys.LEARNED_WINK_HOLD_MS] ?: 130L).coerceIn(95L, 210L),
             gazeBiasNormX = (prefs[Keys.LEARNED_BIAS_X] ?: 0f).coerceIn(-0.18f, 0.18f),
             gazeBiasNormY = (prefs[Keys.LEARNED_BIAS_Y] ?: 0f).coerceIn(-0.18f, 0.18f),
+            velocitySensitivityBoost = (prefs[Keys.LEARNED_VELOCITY_BOOST] ?: 1.0f).coerceIn(0.75f, 1.35f),
+            spatialPriorGrid = parsedGrid,
+            lastCorrectionSummary = prefs[Keys.LEARNED_CORRECTION_SUMMARY].orEmpty(),
             confirmedGesturesCount = (prefs[Keys.LEARNED_CONFIRMED_COUNT] ?: 0).coerceAtLeast(0),
             correctionCount = (prefs[Keys.LEARNED_CORRECTION_COUNT] ?: 0).coerceAtLeast(0)
         )
@@ -184,6 +201,11 @@ class GazeSettingsRepository(private val context: Context) {
             prefs[Keys.LEARNED_WINK_HOLD_MS] = profile.winkHoldMs
             prefs[Keys.LEARNED_BIAS_X] = profile.gazeBiasNormX
             prefs[Keys.LEARNED_BIAS_Y] = profile.gazeBiasNormY
+            prefs[Keys.LEARNED_VELOCITY_BOOST] = profile.velocitySensitivityBoost
+            prefs[Keys.LEARNED_SPATIAL_GRID] = profile.spatialPriorGrid.joinToString(",") {
+                String.format(java.util.Locale.US, "%.3f", it)
+            }
+            prefs[Keys.LEARNED_CORRECTION_SUMMARY] = profile.lastCorrectionSummary
             prefs[Keys.LEARNED_CONFIRMED_COUNT] = profile.confirmedGesturesCount
             prefs[Keys.LEARNED_CORRECTION_COUNT] = profile.correctionCount
         }

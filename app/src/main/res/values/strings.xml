@@ -3,7 +3,7 @@
     <string name="app_tagline">4 direções • Mapa de calor • Clique por piscada</string>
     <string name="offline_badge">100% Offline</string>
 
-    <string name="accessibility_service_description">Executa rolagem 4D (cima, baixo, esquerda, direita), mapa de calor de olhar e cliques por piscada em qualquer aplicativo.</string>
+    <string name="accessibility_service_description">Executa rolagem 4D, mapa de calor de olhar e cliques por piscada, além de detectar correções manuais para treinar a IA localmente.</string>
 
     <string name="notification_channel_name">Controle em Segundo Plano</string>
     <string name="notification_channel_desc">Mantém o rastreamento local da câmera frontal ativo sobre outros aplicativos.</string>
@@ -22,16 +22,16 @@
     <string name="overlay_status_scroll_left">← Esq</string>
     <string name="overlay_status_scroll_right">→ Dir</string>
     <string name="overlay_status_wink_right">😉 Curtir/Clicar</string>
-    <string name="overlay_status_wink_left">😉 Enviar/Clicar</string>
+    <string name="overlay_status_wink_left">😉 Clicar/Fechar</string>
     <string name="overlay_status_paused">Pausado</string>
     <string name="overlay_content_desc">Botão flutuante do GazeScroll. Toque para pausar ou retomar, arraste para mover.</string>
 
     <string name="step_camera_title">1. Câmera</string>
-    <string name="step_camera_desc">Detecta direção do olhar e piscadas esquerda/direita localmente.</string>
+    <string name="step_camera_desc">Analisa rosto, olhos, luz e movimento localmente para prever intenção.</string>
     <string name="step_overlay_title">2. Sobreposição</string>
     <string name="step_overlay_desc">Exibe a pílula de status e o mapa de calor transparente sobre outros apps.</string>
     <string name="step_accessibility_title">3. Acessibilidade</string>
-    <string name="step_accessibility_desc">Executa rolagem 4D e cliques em botões, anúncios e pontos do olhar.</string>
+    <string name="step_accessibility_desc">Executa rolagem 4D, cliques e observa correções manuais para treinar a IA.</string>
 
     <string name="btn_grant">Permitir</string>
     <string name="btn_open_settings">Ajustes</string>
@@ -48,11 +48,12 @@
     <string name="toggle_heatmap_title">Mapa de calor transparente</string>
     <string name="toggle_heatmap_desc">Marca onde você olha e permite clicar ao piscar.</string>
     <string name="toggle_wink_title">Cliques por piscada</string>
-    <string name="toggle_wink_desc">Piscar aciona o ponto marcado, Curtir/Enviar ou Fechar anúncio.</string>
+    <string name="toggle_wink_desc">Olho direito curte vídeos ou clica; esquerdo fecha anúncios ou clica no ponto.</string>
     <string name="toggle_swap_eyes_title">Inverter olho esquerdo/direito</string>
-    <string name="toggle_adaptive_title">Aprendizado local</string>
-    <string name="toggle_adaptive_desc">Aprende seu padrão de movimento, piscada e precisão.</string>
+    <string name="toggle_adaptive_title">IA local por correções e sinais</string>
+    <string name="toggle_adaptive_desc">Funde câmera, postura, Wi-Fi e correções manuais para prever intenção.</string>
     <string name="btn_reset_learning">Zerar aprendizado</string>
 
+    <string name="context_card_title">Fusão Local de Sinais</string>
     <string name="permissions_required_hint">Libere as 3 permissões acima para iniciar.</string>
 </resources>
